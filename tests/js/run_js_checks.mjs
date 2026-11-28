@@ -276,4 +276,75 @@ assert.equal(syncedSpeedKey, "outgoing:120:false");
 assert.equal(syncedGeoGroup, "outgoing:120");
 assert.equal(renderCount, 1);
 
-console.log("✔ JS pure-helper unit tests passed (route-speed-profile, data-loader, geo-projection, persistence, signalling-envelope).");
+// 7. Unit test render-possessions.js (per-possession render style resolution)
+const rpCtx = vm.createContext({ Math });
+vm.runInContext(fs.readFileSync(path.join(JS_DIR, "render-possessions.js"), "utf8"), rpCtx);
+
+const stDefault = rpCtx.resolvePossessionRenderStyle({ color: "#f59e0b" }, false, true);
+assert.equal(stDefault.color, "#f59e0b");
+assert.equal(stDefault.pattern, "dashed");
+assert.equal(stDefault.halo, true);
+assert.equal(stDefault.coreWidth, 5.0);
+
+const stBoldNwr = rpCtx.resolvePossessionRenderStyle(
+  { color: "#06b6d4", render_style: { pattern: "double", thickness: "bold", halo: false, halo_opacity: 0.9, labels: "always" } },
+  true,
+  false
+);
+assert.equal(stBoldNwr.pattern, "double");
+assert.equal(stBoldNwr.halo, false);
+assert.equal(stBoldNwr.haloAlpha, 0.65);
+assert.equal(stBoldNwr.labels, "always");
+
+// 8. Unit test possessions-track-pick.js (canonical extra segment keys)
+const tpCtx = vm.createContext({
+  window: {},
+  STATE: { pickedDraftSegments: [] },
+  POSS_FORM_LINES: [],
+});
+vm.runInContext(fs.readFileSync(path.join(JS_DIR, "possessions-track-pick.js"), "utf8"), tpCtx);
+
+const k1 = tpCtx.buildExtraSegmentKey({
+  from_limit: { asset_type: "signal", asset_id: 200 },
+  to_limit: { asset_type: "points", asset_id: 100 },
+});
+const k2 = tpCtx.buildExtraSegmentKey({
+  from_limit: { asset_type: "points", asset_id: 100 },
+  to_limit: { asset_type: "signal", asset_id: 200 },
+});
+assert.equal(k1, k2);
+assert.equal(k1, "points:100|signal:200");
+assert.equal(tpCtx.buildExtraSegmentKey(null), "");
+
+// 9. Unit test possessions-won.js (WON line extraction & merged group default pre-ticking)
+const wonCtx = vm.createContext({
+  window: {},
+  STATE: { possessions: [] },
+  document: { getElementById: () => null, querySelectorAll: () => [] },
+  console,
+});
+vm.runInContext(fs.readFileSync(path.join(JS_DIR, "possessions-won.js"), "utf8"), wonCtx);
+
+const sampleLines = [
+  {
+    line_name: "Up Fast",
+    is_isolated: false,
+    from_limits: [{ asset_type: "points", asset_id: 1, label: "POINTS: 781" }],
+    to_limits: [{ asset_type: "signal", asset_id: 2, label: "SIG: CH101" }],
+  },
+  {
+    line_name: "Platform 1",
+    is_isolated: true,
+    from_limits: [{ asset_type: "signal", asset_id: 3, label: "SIG: LS5582" }],
+    to_limits: [{ asset_type: "signal", asset_id: 4, label: "SIG: SC9355" }],
+  },
+];
+assert.equal(wonCtx.getWonLineEntries({ lines: sampleLines }).length, 2);
+assert.equal(wonCtx.getWonLineSideLimits({ start_asset_id: 9, start_label: "S9" }, "from").length, 1);
+
+const mergedGrp = wonCtx.buildDefaultMergedGroup(sampleLines);
+assert.deepEqual([...mergedGrp.line_indices], [0, 1]);
+assert.deepEqual([...mergedGrp.from_limit_keys], ["0:from:0"]);
+assert.deepEqual([...mergedGrp.to_limit_keys], ["0:to:0"]);
+
+console.log("✔ JS pure-helper unit tests passed (8 modules: route-speed-profile, data-loader, geo-projection, persistence, signalling-envelope, render-possessions, possessions-track-pick, possessions-won).");

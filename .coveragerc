@@ -15,6 +15,7 @@ source =
     routers.asset_handlers
     possessions
     possession_routing
+    possession_isolated
     routers.possessions
 branch = False
 
