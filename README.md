@@ -56,22 +56,30 @@ docker compose up --build -d
 
 Once running, open **http://localhost:8090** in your browser. On first launch, the backend streams and indexes both models into PostgreSQL automatically.
 
-## Running Code Quality & Testing Pipeline (Pylint)
+## Key Features
 
-To run `pylint` in an isolated testing container against all Python code and automatically pull down the pipeline upon completion:
+- **Dual-View Synchronized Explorer**: Seamless TPS Schematic (`netx, nety`), NWR Geographical Track Model (OSGB36 + OSM basemap), and Split Dual View with cross-model asset highlighting.
+- **TPS-to-Geographic Track Matching**: Multi-factor scoring engine matching TPS signals, points, buffers, and tracks onto NWR centrelines (see [`docs/TPS_TO_GEOGRAPHIC_MATCHING.md`](./docs/TPS_TO_GEOGRAPHIC_MATCHING.md)).
+- **Engineers' Possessions (PICOP / T3) & Worksites (ES)**:
+  - Multi-line possessions with freeform line names, multi-From/To limits (fan-in/fan-out with shared trunk deduplication), and direction-aware straight-route Dijkstra on both TPS & NWR graphs.
+  - Automatic internal crossover highlighting and post-save **Isolated Track Detection** with hover-to-highlight preview and automatic expansion to real protecting signals, points, or buffer stops.
+  - Interactive TPS **`+ Pick Track`** hover-highlight & click-to-toggle extra track segments per line entry.
+  - Per-possession visibility toggles and persisted visual styles (`PATCH /api/possessions/{id}/style`).
+  - **Weekly Operating Notice (WON) Export & Merge Builder** supporting Separate Lines, Merge All, Custom Groups, line ordering, custom heading overrides, blocking-point tick boxes, and layout persistence (`POST /api/possessions/{id}/won`).
+  - See [`docs/ENGINEERS_POSSESSIONS.md`](./docs/ENGINEERS_POSSESSIONS.md) for architecture, algorithms, and API details.
+
+## Running Code Quality & Testing Pipeline
+
+To run the full isolated Docker testing pipeline — **Pylint (`10.00/10`)**, **Pytest (`>= 90%` coverage gate)**, and **Node.js JS syntax & unit tests** — and automatically tear down the pipeline on completion:
 
 ```bash
 ./run_tests.sh
 ```
 
-Or run via Docker Compose directly:
+To run the 196-case live TPS-to-NWR track matching regression suite against PostgreSQL:
 
 ```bash
-# Run testing pipeline and stream output to stdout
-docker compose -f docker-compose.test.yml up --abort-on-container-exit --exit-code-from lint
-
-# Pull down the testing pipeline
-docker compose -f docker-compose.test.yml down --volumes --remove-orphans
+docker exec nr_schematic_app python3 test_track_matching.py
 ```
 
 

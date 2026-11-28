@@ -2,6 +2,7 @@
 
 import pytest
 
+import possession_isolated as pi
 import possession_routing as pr
 from tests.conftest import FakeCursor
 
@@ -296,5 +297,95 @@ def test_find_tps_segment_at_point_resolves_between_signal_and_points():
 
     # Far away cursor returns None
     assert pr.find_tps_segment_at_point(FakeCursor(responses=[edges]), 75.0, 200.0, max_dist=18.0) is None
+    # Empty edges returns None
+    assert pr.find_tps_segment_at_point(FakeCursor(responses=[[]]), 75.0, 0.0) is None
+
+    # Dead-end track with buffer at one end and plain node at the other
+    buf_sigs = [
+        {
+            "pk": 201, "name": "UBS: STAFFRD", "master_name": "UBS: STAFFRD",
+            "interlocking_sys_id": 2, "bumper": True,
+            "start_node_id": 1, "end_node_id": 1, "point_node_id": None,
+        },
+    ]
+    seg_buf = pr.find_tps_segment_at_point(FakeCursor(responses=[edges, buf_sigs]), 75.0, 0.0)
+    assert seg_buf is not None
+    assert seg_buf["from_limit"]["qualifier"] == "buffer"
+    assert seg_buf["to_limit"]["asset_type"] == "node"
+
+
+def test_find_nwr_internal_crossovers_two_pass_isolated_extension():
+    """Pass 1 extends clipped isolated centrelines into way_boxes so Pass 2 captures onward leads."""
+    blocked_ways = [
+        {"fid": 100, "line_name": "Down Fast", "coords": [[0.0, 0.0], [500.0, 0.0]]},
+        {"fid": 101, "line_name": "Up Slow", "coords": [[0.0, 10.0], [500.0, 10.0]]},
+        # Clipped isolated Platform 3 stopping at signal (350, 5)
+        {"fid": 200, "line_name": "Platform 3", "is_isolated": True, "coords": [[50.0, 5.0], [350.0, 5.0]]},
+    ]
+    candidate_rows = [
+        # Full unclipped Platform 3 centreline whose south end touches Down Fast (0,0) and north reaches (400,5)
+        {"fid": 200, "elr": "LEC3", "track_id": "2500", "length_meters": 400.0, "coords": [[0.0, 0.0], [400.0, 5.0]]},
+        # North lead from (400,5) to Up Slow (450,10) — only reachable after Pass 1 adds full fid=200!
+        {"fid": 201, "elr": "LEC3", "track_id": "2500", "length_meters": 60.0, "coords": [[400.0, 5.0], [450.0, 10.0]]},
+        # North crossover from (400,5) to Down Fast (460,0)
+        {"fid": 202, "elr": "LEC3", "track_id": "2740", "length_meters": 80.0, "coords": [[400.0, 5.0], [460.0, 0.0]]},
+        # Too-long non-crossover segment should be skipped
+        {"fid": 203, "elr": "LEC3", "track_id": "2500", "length_meters": 250.0, "coords": [[400.0, 5.0], [450.0, 10.0]]},
+    ]
+    xovers = pr.find_nwr_internal_crossovers(FakeCursor(responses=[candidate_rows]), blocked_ways)
+    fids = {w["fid"] for w in xovers}
+    assert fids == {200, 201, 202}
+    assert pr.find_nwr_internal_crossovers(FakeCursor(), []) == []
+
+
+def test_possession_isolated_helpers_and_unnamed_loop_fallback():
+    """Covers track naming variants, through-track keys, signal filtering, and unnamed loop fallback."""
+    # pylint: disable=protected-access
+    assert pi._friendly_track_label([{"name": "U-UDG", "longname": "UDG"}], "X") == "Up & Down Goods Line"
+    assert pi._friendly_track_label([{"name": "U-UGL", "longname": ""}], "X") == "Up Goods Line"
+    assert pi._friendly_track_label([{"name": "D-DGL", "longname": ""}], "X") == "Down Goods Line"
+    assert pi._friendly_track_label([{"name": "FREIGHT", "longname": ""}], "X") == "Goods Line"
+    assert pi._friendly_track_label([{"name": "U-BAY", "longname": ""}], "X") == "Bay Platform"
+    assert pi._friendly_track_label([{"name": "D-SDG", "longname": ""}], "X") == "Siding"
+    assert pi._friendly_track_label([{"name": "D-LOOP", "longname": ""}], "X") == "Loop Line"
+    assert pi._friendly_track_label([{"name": "DEP1", "longname": ""}], "X") == "Depot / Arrival Siding"
+    assert pi._friendly_track_label([{"name": "OTHER", "longname": ""}], "Fallback") == "Fallback"
+
+    assert pi._canonical_through_track_key({"name": "D-SDG", "longname": ""}) is None
+    assert pi._canonical_through_track_key({"name": "U-6", "longname": "6"}) == "PLAT:6"
+    assert pi._canonical_through_track_key({"name": "U-UDG", "longname": "UDG"}) == "GOODS:UDG"
+    assert pi._canonical_through_track_key({"name": "U-UG", "longname": ""}) == "GOODS:UG"
+    assert pi._canonical_through_track_key({"name": "D-DG", "longname": ""}) == "GOODS:DG"
+    assert pi._canonical_through_track_key({"name": "D-LOOP", "longname": ""}) == "TRACK:LOOP"
+    assert pi._canonical_through_track_key({"name": "MISC", "longname": ""}) is None
+
+    assert pi._is_valid_possession_limit_signal({"name": "STAFFRD", "interlocking_sys_id": 1, "bumper": False}) is False
+    assert pi._is_valid_possession_limit_signal({"name": "SIG: SC5591", "interlocking_sys_id": 1, "bumper": False}) is True
+    assert pi._is_valid_possession_limit_signal({"name": "743", "interlocking_sys_id": 16, "bumper": False}) is True
+    assert pi._is_valid_possession_limit_signal({"name": "X", "interlocking_sys_id": 3, "bumper": False}) is True
+
+    # Unnamed 2-ended trapped loop (no station_tracks) + Down Bay Siding (DBS:)
+    blocked_ways = [{"coords": [[0.0, 0.0], [100.0, 0.0], [200.0, 0.0]]}]
+    edges = [
+        {"start_node_id": 1, "end_node_id": 2, "x0": 0.0, "y0": 0.0, "x1": 100.0, "y1": 0.0, "length": 100},
+        {"start_node_id": 2, "end_node_id": 3, "x0": 100.0, "y0": 0.0, "x1": 200.0, "y1": 0.0, "length": 100},
+        # Unnamed loop 1 -> 10 -> 11 -> 3
+        {"start_node_id": 1, "end_node_id": 10, "x0": 0.0, "y0": 0.0, "x1": 50.0, "y1": 12.0, "length": 40},
+        {"start_node_id": 10, "end_node_id": 11, "x0": 50.0, "y0": 12.0, "x1": 150.0, "y1": 12.0, "length": 80},
+        {"start_node_id": 11, "end_node_id": 3, "x0": 150.0, "y0": 12.0, "x1": 200.0, "y1": 0.0, "length": 40},
+        # Dead-end DBS spur off 10 -> 20
+        {"start_node_id": 10, "end_node_id": 20, "x0": 50.0, "y0": 12.0, "x1": 60.0, "y1": 24.0, "length": 30},
+    ]
+    sigs = [
+        {"pk": 601, "name": "SIG: A1", "master_name": "A1", "interlocking_sys_id": 3, "bumper": False, "start_node_id": 1, "end_node_id": 10, "point_node_id": None},
+        {"pk": 602, "name": "SIG: A2", "master_name": "A2", "interlocking_sys_id": 3, "bumper": False, "start_node_id": 10, "end_node_id": 11, "point_node_id": None},
+        {"pk": 603, "name": "DBS: STAFFRD", "master_name": "DBS: STAFFRD", "interlocking_sys_id": 2, "bumper": True, "start_node_id": 10, "end_node_id": 20, "point_node_id": None},
+    ]
+    sugs = pr.detect_isolated_possession_tracks(FakeCursor(responses=[edges, sigs, []]), blocked_ways)
+    names = [s["line_name"] for s in sugs]
+    assert "Isolated Loop / Platform" in names
+    assert "Down Bay Siding" in names
+    assert pr.detect_isolated_possession_tracks(FakeCursor(), []) == []
+
 
 
