@@ -142,6 +142,9 @@ const STATE = {
   openPossessionStyleIds: new Set(),
   activePossessionId: null,
   possessionPickTarget: null,
+  hoverIsolatedPreview: null,
+  hoverTrackSegment: null,
+  pickedDraftSegments: [],
   highlightGroupFilter: "all",
   highlight: {
     ways: [],

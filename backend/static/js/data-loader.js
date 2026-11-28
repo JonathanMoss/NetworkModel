@@ -32,6 +32,19 @@ async function handleCanvasClick(wx, wy, sx, sy, targetView = null, options = {}
     sy = scy;
   }
 
+  // Interactive TPS track-segment click-to-toggle during Possession "+ Pick Track" mode
+  if (
+    view === "tps" &&
+    STATE.possessionPickTarget &&
+    typeof STATE.possessionPickTarget === "object" &&
+    STATE.possessionPickTarget.kind === "line_track" &&
+    typeof handlePossessionTrackClick === "function"
+  ) {
+    renderPickCandidates([], null);
+    await handlePossessionTrackClick(wx, wy);
+    return;
+  }
+
   // 1. Client-side hits at click location
   const clientHits = findObjectsAtCursor(sx, sy, wx, wy, view);
 

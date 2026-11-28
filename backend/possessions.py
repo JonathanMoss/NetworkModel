@@ -9,6 +9,7 @@ Resolves both TPS Schematic (``netx, nety``) and NWR Geographic Track Model
      and resolving correlated TPS edges in that ELR mileage range.
 """
 
+import math
 import re
 import textwrap
 from typing import Any, Optional
@@ -399,42 +400,55 @@ def _resolve_single_line_geometries(
         seen_nwr_ways: set[tuple[Any, tuple[float, float], tuple[float, float]]] = set()
         explicit_tids = line.get("track_ids") or []
 
+        def _append_endpoint_pair_ways(start_ep: dict[str, Any], end_ep: dict[str, Any]) -> None:
+            path_coords = find_tps_straight_path(cur, start_ep["node_id"], end_ep["node_id"])
+            if len(path_coords) < 2 and start_ep["x"] is not None and end_ep["x"] is not None:
+                path_coords = [[start_ep["x"], start_ep["y"]], [end_ep["x"], end_ep["y"]]]
+            if len(path_coords) >= 2:
+                # Deduplicate overlapping TPS edges when fanning in/out across shared trunk sections
+                cur_run: list[list[float]] = []
+                for i in range(len(path_coords) - 1):
+                    p0, p1 = path_coords[i], path_coords[i + 1]
+                    k0 = (round(float(p0[0]), 2), round(float(p0[1]), 2))
+                    k1 = (round(float(p1[0]), 2), round(float(p1[1]), 2))
+                    ekey = (k0, k1) if k0 <= k1 else (k1, k0)
+                    if ekey in seen_tps_edges:
+                        if len(cur_run) >= 2:
+                            tps_ways.append({"coords": cur_run})
+                        cur_run = []
+                    else:
+                        seen_tps_edges.add(ekey)
+                        if not cur_run:
+                            cur_run = [p0, p1]
+                        else:
+                            cur_run.append(p1)
+                if len(cur_run) >= 2:
+                    tps_ways.append({"coords": cur_run})
+
+            for nw in _resolve_pair_nwr_ways(cur, start_ep, end_ep, explicit_tids):
+                cs = nw.get("coords") or []
+                if len(cs) < 2:
+                    continue
+                c0 = (round(float(cs[0][0]), 1), round(float(cs[0][1]), 1))
+                c1 = (round(float(cs[-1][0]), 1), round(float(cs[-1][1]), 1))
+                wkey = (nw.get("fid"), c0, c1) if c0 <= c1 else (nw.get("fid"), c1, c0)
+                if wkey not in seen_nwr_ways:
+                    seen_nwr_ways.add(wkey)
+                    nwr_ways.append(nw)
+
         for start_ep in resolved_froms:
             for end_ep in resolved_tos:
-                path_coords = find_tps_straight_path(cur, start_ep["node_id"], end_ep["node_id"])
-                if len(path_coords) < 2 and start_ep["x"] is not None and end_ep["x"] is not None:
-                    path_coords = [[start_ep["x"], start_ep["y"]], [end_ep["x"], end_ep["y"]]]
-                if len(path_coords) >= 2:
-                    # Deduplicate overlapping TPS edges when fanning in/out across shared trunk sections
-                    cur_run: list[list[float]] = []
-                    for i in range(len(path_coords) - 1):
-                        p0, p1 = path_coords[i], path_coords[i + 1]
-                        k0 = (round(float(p0[0]), 2), round(float(p0[1]), 2))
-                        k1 = (round(float(p1[0]), 2), round(float(p1[1]), 2))
-                        ekey = (k0, k1) if k0 <= k1 else (k1, k0)
-                        if ekey in seen_tps_edges:
-                            if len(cur_run) >= 2:
-                                tps_ways.append({"coords": cur_run})
-                            cur_run = []
-                        else:
-                            seen_tps_edges.add(ekey)
-                            if not cur_run:
-                                cur_run = [p0, p1]
-                            else:
-                                cur_run.append(p1)
-                    if len(cur_run) >= 2:
-                        tps_ways.append({"coords": cur_run})
+                _append_endpoint_pair_ways(start_ep, end_ep)
 
-                for nw in _resolve_pair_nwr_ways(cur, start_ep, end_ep, explicit_tids):
-                    cs = nw.get("coords") or []
-                    if len(cs) < 2:
-                        continue
-                    c0 = (round(float(cs[0][0]), 1), round(float(cs[0][1]), 1))
-                    c1 = (round(float(cs[-1][0]), 1), round(float(cs[-1][1]), 1))
-                    wkey = (nw.get("fid"), c0, c1) if c0 <= c1 else (nw.get("fid"), c1, c0)
-                    if wkey not in seen_nwr_ways:
-                        seen_nwr_ways.add(wkey)
-                        nwr_ways.append(nw)
+        for seg in line.get("extra_segments") or []:
+            if not isinstance(seg, dict):
+                continue
+            fl = seg.get("from_limit") or {}
+            tl = seg.get("to_limit") or {}
+            sep = _resolve_tps_endpoint(cur, fl.get("asset_type"), fl.get("asset_id"), fl.get("qualifier") or "at")
+            eep = _resolve_tps_endpoint(cur, tl.get("asset_type"), tl.get("asset_id"), tl.get("qualifier") or "at")
+            if sep and eep:
+                _append_endpoint_pair_ways(sep, eep)
 
     if line_name:
         for coll in (tps_ways, tps_markers, nwr_ways, nwr_markers):
@@ -629,6 +643,64 @@ def extract_won_station_codes(possession: dict[str, Any]) -> list[str]:
     return sorted(codes)
 
 
+def _collect_way_points_by_line(possession: dict[str, Any]) -> dict[str, list[tuple[float, float]]]:
+    """Collect coordinate points grouped by ``line_name`` from stored TPS (or NWR) geometry."""
+    for geom_key in ("tps_geometry", "nwr_geometry"):
+        ways = (possession.get(geom_key) or {}).get("ways") or []
+        by_name: dict[str, list[tuple[float, float]]] = {}
+        for way in ways:
+            lname = (way.get("line_name") or "").strip()
+            if not lname:
+                continue
+            coords = way.get("coords") or []
+            if coords:
+                by_name.setdefault(lname, []).extend(
+                    (float(pt[0]), float(pt[1])) for pt in coords if len(pt) >= 2
+                )
+        if by_name:
+            return by_name
+    return {}
+
+
+def _assign_isolated_to_main_lines(
+    possession: dict[str, Any],
+    main_lines: list[dict[str, Any]],
+    isolated_lines: list[dict[str, Any]],
+) -> dict[int, list[str]]:
+    """Assign each auto-included isolated line to its closest main line heading."""
+    assigned: dict[int, list[str]] = {i: [] for i in range(len(main_lines))}
+    if not main_lines or not isolated_lines:
+        return assigned
+
+    by_name = _collect_way_points_by_line(possession) if len(main_lines) > 1 else {}
+    main_pts = [
+        by_name.get((ln.get("line_name") or "").strip(), [])
+        for ln in main_lines
+    ]
+
+    for iso in isolated_lines:
+        raw_name = (iso.get("line_name") or "").strip()
+        if not raw_name:
+            continue
+        target_idx = 0
+        if len(main_lines) > 1 and by_name:
+            ipts = by_name.get(raw_name, [])
+            if ipts:
+                best_dist = float("inf")
+                for m_idx, mpts in enumerate(main_pts):
+                    if not mpts:
+                        continue
+                    dist = min(math.hypot(a[0] - b[0], a[1] - b[1]) for a in ipts for b in mpts)
+                    if dist < best_dist:
+                        best_dist = dist
+                        target_idx = m_idx
+        upper_name = raw_name.upper()
+        if upper_name not in assigned[target_idx]:
+            assigned[target_idx].append(upper_name)
+
+    return assigned
+
+
 def format_possession_won_text(
     possession: dict[str, Any],
     include_header: bool = True,
@@ -659,13 +731,10 @@ def format_possession_won_text(
     line_entries = raw_lines if isinstance(raw_lines, list) and raw_lines else [possession]
 
     # Fold auto-included isolated tracks (e.g. Platform 1, Up Bay Siding) into the
-    # primary line heading rather than emitting verbose internal points/buffer blocks.
+    # adjacent main line heading rather than emitting verbose internal points/buffer blocks.
     main_lines = [ln for ln in line_entries if not ln.get("is_isolated")]
-    isolated_names = [
-        ln["line_name"].strip().upper()
-        for ln in line_entries
-        if ln.get("is_isolated") and (ln.get("line_name") or "").strip()
-    ]
+    isolated_lines = [ln for ln in line_entries if ln.get("is_isolated")]
+    isolated_by_main = _assign_isolated_to_main_lines(possession, main_lines, isolated_lines)
     render_lines = main_lines if main_lines else line_entries
 
     # Fallback NWR track-code label if a primary line had no freeform name typed
@@ -690,8 +759,9 @@ def format_possession_won_text(
         if not any(tok in heading for tok in ("LINE", "PLATFORM", "LOOP", "SIDING", "ROAD", "TRACK")):
             heading = f"{heading} LINE"
 
-        if idx == 0 and main_lines and isolated_names:
-            heading = ", ".join([heading, *isolated_names])
+        attached_iso = isolated_by_main.get(idx) if main_lines else None
+        if attached_iso:
+            heading = ", ".join([heading, *attached_iso])
 
         from_specs = _extract_limit_specs(ln, "from")
         to_specs = _extract_limit_specs(ln, "to")

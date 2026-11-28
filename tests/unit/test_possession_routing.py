@@ -254,9 +254,47 @@ def test_detect_isolated_possession_tracks_platform_and_bay_siding():
     names = [s["line_name"] for s in sugs]
     assert "Platform 1" in names
     assert "Up Bay Siding" in names
-    # Platform 1 anchors strictly on interior nodes (10 -> 12) so it plots along Platform 1, not Up Fast
-    assert sugs[0]["from_limits"][0]["asset_id"] == 10
-    assert sugs[0]["to_limits"][0]["asset_id"] == 12
+    # Plain track nodes expand outward to the nearest real points/signal/buffer (POINTS: 746 / 727A / 732A)
+    assert sugs[0]["from_limits"][0]["asset_type"] in ("points", "signal")
+    assert sugs[0]["to_limits"][0]["asset_type"] in ("points", "signal")
     assert sugs[1]["to_limits"][0]["label"] == "UBS: STAFFRD"
     assert sugs[1]["to_limits"][0]["qualifier"] == "buffer"
+
+
+def test_find_tps_segment_at_point_resolves_between_signal_and_points():
+    """Finds the TPS track segment between nearest real signal and points under cursor."""
+    edges = [
+        {"start_node_id": 1, "end_node_id": 2, "x0": 0.0, "y0": 0.0, "x1": 50.0, "y1": 0.0},
+        {"start_node_id": 2, "end_node_id": 3, "x0": 50.0, "y0": 0.0, "x1": 100.0, "y1": 0.0},
+        {"start_node_id": 3, "end_node_id": 4, "x0": 100.0, "y0": 0.0, "x1": 150.0, "y1": 0.0},
+    ]
+    sigs = [
+        {
+            "pk": 101, "name": "SIG: SC5591", "master_name": "SC5591",
+            "interlocking_sys_id": 3, "bumper": False,
+            "start_node_id": 1, "end_node_id": 1, "point_node_id": None,
+        },
+        {
+            "pk": 102, "name": "STAFFRD", "master_name": "STAFFRD",
+            "interlocking_sys_id": 1, "bumper": False,
+            "start_node_id": 2, "end_node_id": 2, "point_node_id": None,
+        },
+        {
+            "pk": 103, "name": "POINTS: 743", "master_name": "743",
+            "interlocking_sys_id": 16, "bumper": False,
+            "start_node_id": 3, "end_node_id": 4, "point_node_id": 4,
+        },
+    ]
+    cur = FakeCursor(responses=[edges, sigs])
+    seg = pr.find_tps_segment_at_point(cur, 75.0, 2.0, max_dist=18.0)
+    assert seg is not None
+    assert seg["from_limit"]["label"] == "SIG: SC5591"
+    assert seg["to_limit"]["label"] == "POINTS: 743"
+    assert seg["from_limit"]["asset_type"] == "signal"
+    assert seg["to_limit"]["asset_type"] == "points"
+    assert len(seg["tps_coords"]) == 4
+
+    # Far away cursor returns None
+    assert pr.find_tps_segment_at_point(FakeCursor(responses=[edges]), 75.0, 200.0, max_dist=18.0) is None
+
 

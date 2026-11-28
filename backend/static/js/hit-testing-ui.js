@@ -17,6 +17,18 @@ function handleHover(sx, sy, wx, wy, targetView = null) {
     return;
   }
 
+  // Interactive TPS track-segment hover highlight during Possession "+ Pick Track" mode
+  if (
+    view === "tps" &&
+    STATE.possessionPickTarget &&
+    typeof STATE.possessionPickTarget === "object" &&
+    STATE.possessionPickTarget.kind === "line_track" &&
+    typeof handlePossessionTrackHover === "function"
+  ) {
+    handlePossessionTrackHover(wx, wy, targetCanvas);
+    return;
+  }
+
   const hits = findObjectsAtCursor(sx, sy, wx, wy, view);
   if (hits.length > 0) {
     targetCanvas.classList.add("has-target");

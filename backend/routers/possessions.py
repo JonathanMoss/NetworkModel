@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from config import ensure_possessions_tables, get_conn
 from ingest_nwr import decode_track_id
-from possession_routing import detect_isolated_possession_tracks
+from possession_routing import detect_isolated_possession_tracks, find_tps_segment_at_point
 from possessions import (
     extract_won_station_codes,
     format_possession_won_text,
@@ -30,6 +30,14 @@ class PossessionLimitPoint(BaseModel):
     distance_meters: Optional[int] = None
 
 
+class PossessionExtraSegment(BaseModel):
+    """An extra user-picked track segment between two signals/points/buffers on a line."""
+
+    from_limit: PossessionLimitPoint
+    to_limit: PossessionLimitPoint
+    label: Optional[str] = None
+
+
 class PossessionLinePayload(BaseModel):
     """A single blocked line (with freeform designation and one or more From/To limits)."""
 
@@ -38,6 +46,7 @@ class PossessionLinePayload(BaseModel):
     limit_mode: str = "signal_points"
     from_limits: list[PossessionLimitPoint] = Field(default_factory=list)
     to_limits: list[PossessionLimitPoint] = Field(default_factory=list)
+    extra_segments: list[PossessionExtraSegment] = Field(default_factory=list)
     start_asset_type: Optional[str] = None
     start_asset_id: Optional[int] = None
     start_label: Optional[str] = None
@@ -171,6 +180,38 @@ def _normalize_possession_data(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def _attach_isolated_preview_geometries(
+    cur: Any,
+    suggestions: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Attach lightweight TPS & NWR preview geometries to each isolated track suggestion."""
+    enriched: list[dict[str, Any]] = []
+    for sug in suggestions:
+        item = dict(sug)
+        try:
+            p_tps, p_nwr = resolve_possession_geometries(cur, {"lines": [sug]})
+            item["preview_tps_geometry"] = p_tps
+            item["preview_nwr_geometry"] = p_nwr
+        except Exception:
+            item["preview_tps_geometry"] = {"ways": [], "markers": [], "bbox": None}
+            item["preview_nwr_geometry"] = {"ways": [], "markers": [], "bbox": None}
+        enriched.append(item)
+    return enriched
+
+
+@router.get("/api/possessions/tps-segment")
+def api_get_tps_track_segment(
+    x: float = Query(..., description="TPS schematic world X coordinate"),
+    y: float = Query(..., description="TPS schematic world Y coordinate"),
+    radius: float = Query(18.0, ge=2.0, le=120.0, description="Max pick distance in TPS units"),
+) -> dict[str, Any]:
+    """Resolve the TPS track segment between nearest signals, points, or buffers at ``(x, y)``."""
+    with get_conn() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            seg = find_tps_segment_at_point(cur, x, y, max_dist=radius)
+            return {"segment": seg}
+
+
 @router.post("/api/possessions")
 def api_create_possession(body: PossessionPayload) -> dict[str, Any]:
     """Create a new Engineers' Possession, resolving both TPS and NWR geometries."""
@@ -210,8 +251,9 @@ def api_create_possession(body: PossessionPayload) -> dict[str, Any]:
             )
             created = _serialize_row(cur.fetchone())
             created["worksites"] = []
-            created["isolated_suggestions"] = detect_isolated_possession_tracks(
-                cur, (tps_geom or {}).get("ways") or []
+            created["isolated_suggestions"] = _attach_isolated_preview_geometries(
+                cur,
+                detect_isolated_possession_tracks(cur, (tps_geom or {}).get("ways") or []),
             )
             conn.commit()
     return created
@@ -262,8 +304,9 @@ def api_update_possession(possession_id: int, body: PossessionPayload) -> dict[s
                 (possession_id,),
             )
             updated["worksites"] = [_serialize_row(w) for w in cur.fetchall()]
-            updated["isolated_suggestions"] = detect_isolated_possession_tracks(
-                cur, (tps_geom or {}).get("ways") or []
+            updated["isolated_suggestions"] = _attach_isolated_preview_geometries(
+                cur,
+                detect_isolated_possession_tracks(cur, (tps_geom or {}).get("ways") or []),
             )
             conn.commit()
     return updated

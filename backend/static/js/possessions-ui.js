@@ -32,7 +32,30 @@ function createEmptyPossessionLine() {
     line_name: "",
     from_limits: [createEmptyLimitPoint()],
     to_limits: [createEmptyLimitPoint()],
+    extra_segments: [],
   };
+}
+
+function buildExtraSegmentKey(seg) {
+  if (!seg) return "";
+  if (seg.key) return seg.key;
+  const f = seg.from_limit || {};
+  const t = seg.to_limit || {};
+  const ka = `${f.asset_type || ""}:${f.asset_id ?? ""}`;
+  const kb = `${t.asset_type || ""}:${t.asset_id ?? ""}`;
+  return ka <= kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+}
+
+function syncPickedDraftSegmentsToState() {
+  const segs = [];
+  for (const ln of POSS_FORM_LINES || []) {
+    for (const seg of ln.extra_segments || []) {
+      if (Array.isArray(seg.tps_coords) && seg.tps_coords.length >= 2) {
+        segs.push(seg);
+      }
+    }
+  }
+  STATE.pickedDraftSegments = segs;
 }
 
 /**
@@ -225,6 +248,25 @@ function renderPossessionLinesEditor() {
     const canRemoveLine = POSS_FORM_LINES.length > 1;
     const froms = ln.from_limits?.length ? ln.from_limits : [createEmptyLimitPoint()];
     const tos = ln.to_limits?.length ? ln.to_limits : [createEmptyLimitPoint()];
+    const extras = Array.isArray(ln.extra_segments) ? ln.extra_segments : [];
+    const isPickingTrack =
+      STATE.possessionPickTarget &&
+      typeof STATE.possessionPickTarget === "object" &&
+      STATE.possessionPickTarget.kind === "line_track" &&
+      STATE.possessionPickTarget.idx === idx;
+    const extrasHtml = extras.length
+      ? `<div class="poss-extra-chips">
+          ${extras
+            .map(
+              (seg, sIdx) => `
+            <span class="poss-extra-chip" title="${escapeHtml(seg.label || "Extra track segment")}">
+              🛤️ ${escapeHtml(seg.label || `${seg.from_limit?.label || "?"} → ${seg.to_limit?.label || "?"}`)}
+              <button type="button" onclick="removePossessionExtraSegment(${idx}, ${sIdx})" title="Remove track segment">&times;</button>
+            </span>`
+            )
+            .join("")}
+        </div>`
+      : "";
     return `
       <div class="poss-line-card" data-idx="${idx}">
         <div class="poss-line-card-head">
@@ -252,8 +294,19 @@ function renderPossessionLinesEditor() {
             ${tos.map((pt, pIdx) => renderLimitRowHtml(idx, "to", pIdx, pt, tos.length > 1)).join("")}
           </div>
         </div>
+
+        <div class="poss-extra-tracks-box">
+          <div class="poss-endpoint-head">
+            <span>Extra Included Tracks${extras.length ? ` (${extras.length})` : ""}</span>
+            <button type="button" class="btn btn-xs btn-secondary ${isPickingTrack ? "btn-pick-active" : ""}" onclick="togglePossessionTrackPick(${idx})" title="Hover &amp; click track segments on TPS schematic to add/remove">
+              ${isPickingTrack ? "✓ Done Picking" : "🛤️ + Pick Track"}
+            </button>
+          </div>
+          ${extrasHtml}
+        </div>
       </div>`;
   }).join("");
+  syncPickedDraftSegmentsToState();
 }
 
 window.addPossessionLine = function () {
@@ -300,6 +353,111 @@ window.removePossessionLimit = function (lineIdx, side, ptIdx) {
   renderPossessionLinesEditor();
 };
 
+window.removePossessionExtraSegment = function (lineIdx, segIdx) {
+  syncPossessionLinesFromDom();
+  const ln = POSS_FORM_LINES[lineIdx];
+  if (!ln || !Array.isArray(ln.extra_segments)) return;
+  ln.extra_segments.splice(segIdx, 1);
+  renderPossessionLinesEditor();
+  requestRender();
+};
+
+window.togglePossessionTrackPick = function (lineIdx) {
+  syncPossessionLinesFromDom();
+  const cur = STATE.possessionPickTarget;
+  if (cur && typeof cur === "object" && cur.kind === "line_track" && cur.idx === lineIdx) {
+    cancelPossessionMapPick();
+    return;
+  }
+  startPossessionMapPick({ kind: "line_track", idx: lineIdx });
+  renderPossessionLinesEditor();
+};
+
+let _trackHoverAbort = null;
+let _trackHoverTimer = null;
+let _lastTrackHoverPos = null;
+
+async function fetchTpsTrackSegmentAt(wx, wy) {
+  if (_trackHoverAbort) _trackHoverAbort.abort();
+  _trackHoverAbort = new AbortController();
+  const zoom = STATE.tpsCam?.zoom || 1;
+  const radius = Math.max(10, Math.min(45, 16 / zoom));
+  const res = await fetch(
+    `/api/possessions/tps-segment?x=${wx.toFixed(1)}&y=${wy.toFixed(1)}&radius=${radius.toFixed(1)}`,
+    { signal: _trackHoverAbort.signal }
+  );
+  if (!res.ok) return null;
+  const data = await res.json();
+  return data.segment || null;
+}
+
+function handlePossessionTrackHover(wx, wy, targetCanvas) {
+  const target = STATE.possessionPickTarget;
+  if (!target || target.kind !== "line_track") return;
+  if (_lastTrackHoverPos && Math.hypot(wx - _lastTrackHoverPos[0], wy - _lastTrackHoverPos[1]) < 1.5) {
+    return;
+  }
+  _lastTrackHoverPos = [wx, wy];
+  if (_trackHoverTimer) clearTimeout(_trackHoverTimer);
+  _trackHoverTimer = setTimeout(async () => {
+    try {
+      const seg = await fetchTpsTrackSegmentAt(wx, wy);
+      const curTarget = STATE.possessionPickTarget;
+      if (!curTarget || curTarget.kind !== "line_track") return;
+      if (!seg) {
+        if (STATE.hoverTrackSegment) {
+          STATE.hoverTrackSegment = null;
+          targetCanvas?.classList.remove("has-target");
+          requestRender();
+        }
+        return;
+      }
+      const ln = POSS_FORM_LINES[curTarget.idx];
+      const existing = Array.isArray(ln?.extra_segments) ? ln.extra_segments : [];
+      const isAdded = existing.some((e) => buildExtraSegmentKey(e) === seg.key);
+      STATE.hoverTrackSegment = { ...seg, isAdded, lineIdx: curTarget.idx };
+      targetCanvas?.classList.add("has-target");
+      requestRender();
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+    }
+  }, 55);
+}
+
+async function handlePossessionTrackClick(wx, wy) {
+  const target = STATE.possessionPickTarget;
+  if (!target || target.kind !== "line_track") return;
+  syncPossessionLinesFromDom();
+  const ln = POSS_FORM_LINES[target.idx];
+  if (!ln) return;
+  let seg = STATE.hoverTrackSegment;
+  if (!seg) {
+    try {
+      seg = await fetchTpsTrackSegmentAt(wx, wy);
+    } catch (_err) {
+      return;
+    }
+  }
+  if (!seg) return;
+  if (!Array.isArray(ln.extra_segments)) ln.extra_segments = [];
+  const existIdx = ln.extra_segments.findIndex((e) => buildExtraSegmentKey(e) === seg.key);
+  if (existIdx >= 0) {
+    ln.extra_segments.splice(existIdx, 1);
+    STATE.hoverTrackSegment = { ...seg, isAdded: false, lineIdx: target.idx };
+  } else {
+    ln.extra_segments.push({
+      key: seg.key,
+      from_limit: seg.from_limit,
+      to_limit: seg.to_limit,
+      label: seg.label,
+      tps_coords: seg.tps_coords,
+    });
+    STATE.hoverTrackSegment = { ...seg, isAdded: true, lineIdx: target.idx };
+  }
+  renderPossessionLinesEditor();
+  requestRender();
+}
+
 /**
  * Begin interactive "Pick on Map" mode so clicking any signal, points, buffer,
  * or track node on the TPS canvas populates the selected From/To or worksite field.
@@ -315,6 +473,10 @@ window.startPossessionMapPick = function (target) {
     const lineNum = target.idx + 1;
     const sideLbl = target.side === "from" ? "From" : "To";
     msg = `Line ${lineNum} (${sideLbl} #${target.ptIdx + 1}): Click any Signal, Points, Buffer, or Node on the TPS map...`;
+  } else if (target && typeof target === "object" && target.kind === "line_track") {
+    const ln = POSS_FORM_LINES[target.idx];
+    const lbl = (ln?.line_name || "").trim() || `Line ${target.idx + 1}`;
+    msg = `${lbl}: Hover a track on TPS schematic to preview, click to add/remove (Esc or Done to finish).`;
   } else if (target === "ws_start") {
     msg = "Click a Signal, Points, or Node for Worksite Start (WMB)...";
   } else if (target === "ws_end") {
@@ -325,8 +487,18 @@ window.startPossessionMapPick = function (target) {
 };
 
 function cancelPossessionMapPick() {
+  const wasTrackPick =
+    STATE.possessionPickTarget &&
+    typeof STATE.possessionPickTarget === "object" &&
+    STATE.possessionPickTarget.kind === "line_track";
   STATE.possessionPickTarget = null;
+  STATE.hoverTrackSegment = null;
+  _lastTrackHoverPos = null;
   document.getElementById("poss-pick-banner")?.classList.add("hidden");
+  if (wasTrackPick) {
+    renderPossessionLinesEditor();
+    requestRender();
+  }
 }
 
 /**
@@ -450,11 +622,21 @@ function hydrateLineForEditor(ln) {
             distance_meters: "",
           },
         ];
+  const extras = Array.isArray(ln.extra_segments)
+    ? ln.extra_segments.map((seg) => ({
+        key: buildExtraSegmentKey(seg),
+        from_limit: seg.from_limit || createEmptyLimitPoint(),
+        to_limit: seg.to_limit || createEmptyLimitPoint(),
+        label: seg.label || "",
+        tps_coords: seg.tps_coords || null,
+      }))
+    : [];
   return {
     line_name: ln.line_name || "",
     is_isolated: Boolean(ln.is_isolated),
     from_limits: froms,
     to_limits: tos,
+    extra_segments: extras,
   };
 }
 
@@ -789,6 +971,10 @@ function renderPossessionsList() {
   function hideIsolatedPrompt() {
     _pendingIsolatedPoss = null;
     _pendingIsolatedItems = [];
+    if (STATE.hoverIsolatedPreview) {
+      STATE.hoverIsolatedPreview = null;
+      requestRender();
+    }
     isoPrompt?.classList.add("hidden");
   }
 
@@ -804,8 +990,8 @@ function renderPossessionsList() {
         const fromLbl = (s.from_limits || []).map((p) => p.label || "Start").join(", ");
         const toLbl = (s.to_limits || []).map((p) => p.label || "End").join(", ");
         return `
-          <label class="poss-isolated-item">
-            <input type="checkbox" class="poss-iso-chk" data-idx="${i}" checked />
+          <label class="poss-isolated-item" data-iso-idx="${i}">
+            <input type="checkbox" class="poss-iso-chk" data-idx="${i}" />
             <span>
               <strong>${escapeHtml(s.line_name || `Isolated Line ${i + 1}`)}</strong>
               <small>${escapeHtml(fromLbl)} → ${escapeHtml(toLbl)}</small>
@@ -813,6 +999,19 @@ function renderPossessionsList() {
           </label>`;
       })
       .join("");
+    isoList.querySelectorAll(".poss-isolated-item").forEach((el) => {
+      const idx = Number(el.dataset.isoIdx);
+      el.addEventListener("mouseenter", () => {
+        STATE.hoverIsolatedPreview = _pendingIsolatedItems[idx] || null;
+        requestRender();
+      });
+      el.addEventListener("mouseleave", () => {
+        if (STATE.hoverIsolatedPreview === _pendingIsolatedItems[idx]) {
+          STATE.hoverIsolatedPreview = null;
+          requestRender();
+        }
+      });
+    });
     isoPrompt.classList.remove("hidden");
   }
 
@@ -890,12 +1089,20 @@ function renderPossessionsList() {
       const tos = (ln.to_limits || [])
         .map(serializeLimit)
         .filter((p) => p.asset_id !== null || p.label);
+      const extras = (ln.extra_segments || [])
+        .filter((seg) => seg && seg.from_limit && seg.to_limit)
+        .map((seg) => ({
+          from_limit: serializeLimit(seg.from_limit),
+          to_limit: serializeLimit(seg.to_limit),
+          label: (seg.label || "").trim() || null,
+        }));
       return {
         line_name: (ln.line_name || "").trim() || null,
         is_isolated: Boolean(ln.is_isolated),
         limit_mode: "signal_points",
         from_limits: froms,
         to_limits: tos,
+        extra_segments: extras,
       };
     });
 
@@ -927,6 +1134,8 @@ function renderPossessionsList() {
       });
       if (res.ok) {
         const saved = await res.json();
+        cancelPossessionMapPick();
+        STATE.pickedDraftSegments = [];
         form.classList.add("hidden");
         await loadPossessions();
         if (saved && saved.id) focusPossession(saved.id);
@@ -973,6 +1182,11 @@ function renderPossessionsList() {
       }
     } catch (err) {
       console.error("Failed to add worksite:", err);
+    }
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && STATE.possessionPickTarget) {
+      cancelPossessionMapPick();
     }
   });
 })();
