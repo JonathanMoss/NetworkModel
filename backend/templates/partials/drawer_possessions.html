@@ -177,13 +177,24 @@
       <div class="poss-won-toolbar">
         <label class="poss-won-chk">
           <input type="checkbox" id="chk-won-include-header" checked />
-          <span>Include Possession Header &amp; Notes</span>
+          <span>Include Header &amp; Notes</span>
         </label>
         <div class="poss-won-actions">
+          <button type="button" id="btn-save-won-layout" class="btn btn-xs btn-accent" title="Save merge &amp; blocking-point layout to this possession">💾 Save Layout</button>
           <button type="button" id="btn-copy-won" class="btn btn-xs btn-secondary">📋 Copy Text</button>
           <button type="button" id="btn-download-won" class="btn btn-xs btn-primary">⬇ Export .txt</button>
         </div>
       </div>
+      <div class="poss-won-mode-bar" role="group" aria-label="WON Entry Merge Mode">
+        <span class="poss-won-mode-lbl">Entry Layout:</span>
+        <div class="poss-won-mode-pills">
+          <button type="button" class="poss-won-mode-btn active" data-won-mode="separate">Separate Lines</button>
+          <button type="button" class="poss-won-mode-btn" data-won-mode="merge_all">Merge All into 1 Entry</button>
+          <button type="button" class="poss-won-mode-btn" data-won-mode="custom">Custom Groups</button>
+        </div>
+        <button type="button" id="btn-won-add-group" class="btn btn-xs btn-secondary hidden">+ Add Group</button>
+      </div>
+      <div id="poss-won-builder" class="poss-won-builder hidden"></div>
       <pre id="poss-won-text" class="poss-won-pre"></pre>
     </div>
   </div>

@@ -701,11 +701,108 @@ def _assign_isolated_to_main_lines(
     return assigned
 
 
+def _resolve_won_line_heading(
+    ln: dict[str, Any],
+    idx: int,
+    line_entries: list[dict[str, Any]],
+    possession: dict[str, Any],
+    nwr_ways: list[dict[str, Any]],
+) -> str:
+    """Resolve a clean uppercase WON line heading for a single possession line entry."""
+    _tid_prefix_names = {
+        "11": "UP FAST", "12": "UP SLOW", "13": "UP GOODS", "14": "UP SINGLE", "15": "UP LOOP",
+        "21": "DOWN FAST", "22": "DOWN SLOW", "23": "DOWN GOODS", "24": "DOWN SINGLE", "25": "DOWN LOOP",
+        "31": "REVERSIBLE FAST", "32": "REVERSIBLE SLOW", "34": "SINGLE",
+    }
+    raw_name = (ln.get("line_name") or "").strip()
+    if not raw_name and len(line_entries) == 1:
+        raw_name = (possession.get("lines_blocked") or "").strip()
+    if not raw_name and nwr_ways:
+        first_tid = str(nwr_ways[0].get("track_id") or "")
+        raw_name = _tid_prefix_names.get(first_tid[:2], "")
+    if not raw_name:
+        raw_name = f"LINE {idx + 1}"
+    heading = raw_name.upper()
+    if not ln.get("is_isolated") and not any(
+        tok in heading for tok in ("LINE", "PLATFORM", "LOOP", "SIDING", "ROAD", "TRACK")
+    ):
+        heading = f"{heading} LINE"
+    return heading
+
+
+def _collect_group_limit_specs(
+    keys: list[str],
+    side: str,
+    line_entries: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Collect deduplicated limit specs for a WON merge group from ``'<line_idx>:<side>:<pt_idx>'`` keys."""
+    specs: list[dict[str, Any]] = []
+    seen_ids: set[tuple[Any, Any, Any, Any]] = set()
+    for raw_key in keys:
+        parts = str(raw_key).split(":")
+        if len(parts) != 3 or parts[1] != side:
+            continue
+        try:
+            l_idx, p_idx = int(parts[0]), int(parts[2])
+        except ValueError:
+            continue
+        if not 0 <= l_idx < len(line_entries):
+            continue
+        side_specs = _extract_limit_specs(line_entries[l_idx], side)
+        if not 0 <= p_idx < len(side_specs):
+            continue
+        spec = side_specs[p_idx]
+        dedup_key = (
+            spec.get("asset_type"),
+            spec.get("asset_id") if spec.get("asset_id") is not None else (spec.get("label") or "").strip().upper(),
+            (spec.get("qualifier") or "at").lower(),
+            spec.get("distance_meters"),
+        )
+        if dedup_key not in seen_ids:
+            seen_ids.add(dedup_key)
+            specs.append(spec)
+    return specs
+
+
+def _format_won_custom_group(
+    group: dict[str, Any],
+    line_entries: list[dict[str, Any]],
+    possession: dict[str, Any],
+    nwr_ways: list[dict[str, Any]],
+    station_names: Optional[dict[str, str]],
+    line_width: int,
+) -> Optional[str]:
+    """Format a single user-configured merged WON entry block."""
+    raw_indices = group.get("line_indices") or []
+    valid_indices = [int(i) for i in raw_indices if isinstance(i, int) and 0 <= i < len(line_entries)]
+    override = (group.get("heading_override") or "").strip().upper()
+    if override:
+        heading = override
+    elif valid_indices:
+        names: list[str] = []
+        for l_idx in valid_indices:
+            lbl = _resolve_won_line_heading(line_entries[l_idx], l_idx, line_entries, possession, nwr_ways)
+            if lbl not in names:
+                names.append(lbl)
+        heading = ", ".join(names)
+    else:
+        return None
+
+    from_specs = _collect_group_limit_specs(group.get("from_limit_keys") or [], "from", line_entries)
+    to_specs = _collect_group_limit_specs(group.get("to_limit_keys") or [], "to", line_entries)
+    from_str = _format_won_limit_side(from_specs, station_names)
+    to_str = _format_won_limit_side(to_specs, station_names)
+    sentence = f"Between {from_str} and {to_str}."
+    wrapped = textwrap.fill(sentence, width=line_width)
+    return f"{heading}:\n{wrapped}"
+
+
 def format_possession_won_text(
     possession: dict[str, Any],
     include_header: bool = True,
     line_width: int = 74,
     station_names: Optional[dict[str, str]] = None,
+    won_config: Optional[dict[str, Any]] = None,
 ) -> str:
     """Format a saved Engineers' Possession into Weekly Operating Notice (WON) text."""
     blocks: list[str] = []
@@ -729,48 +826,41 @@ def format_possession_won_text(
 
     raw_lines = possession.get("lines") or []
     line_entries = raw_lines if isinstance(raw_lines, list) and raw_lines else [possession]
-
-    # Fold auto-included isolated tracks (e.g. Platform 1, Up Bay Siding) into the
-    # adjacent main line heading rather than emitting verbose internal points/buffer blocks.
-    main_lines = [ln for ln in line_entries if not ln.get("is_isolated")]
-    isolated_lines = [ln for ln in line_entries if ln.get("is_isolated")]
-    isolated_by_main = _assign_isolated_to_main_lines(possession, main_lines, isolated_lines)
-    render_lines = main_lines if main_lines else line_entries
-
-    # Fallback NWR track-code label if a primary line had no freeform name typed
-    _tid_prefix_names = {
-        "11": "UP FAST", "12": "UP SLOW", "13": "UP GOODS", "14": "UP SINGLE", "15": "UP LOOP",
-        "21": "DOWN FAST", "22": "DOWN SLOW", "23": "DOWN GOODS", "24": "DOWN SINGLE", "25": "DOWN LOOP",
-        "31": "REVERSIBLE FAST", "32": "REVERSIBLE SLOW", "34": "SINGLE",
-    }
     nwr_ways = (possession.get("nwr_geometry") or {}).get("ways") or []
 
-    for idx, ln in enumerate(render_lines):
-        raw_name = (ln.get("line_name") or "").strip()
-        if not raw_name and len(line_entries) == 1:
-            raw_name = (possession.get("lines_blocked") or "").strip()
-        if not raw_name and nwr_ways:
-            first_tid = str(nwr_ways[0].get("track_id") or "")
-            raw_name = _tid_prefix_names.get(first_tid[:2], "")
-        if not raw_name:
-            raw_name = f"LINE {idx + 1}"
+    effective_cfg = won_config if won_config is not None else (possession.get("render_style") or {}).get("won_config")
+    cfg_mode = (effective_cfg.get("mode") or "separate").lower() if isinstance(effective_cfg, dict) else "separate"
+    cfg_groups = effective_cfg.get("groups") if isinstance(effective_cfg, dict) else None
 
-        heading = raw_name.upper()
-        if not any(tok in heading for tok in ("LINE", "PLATFORM", "LOOP", "SIDING", "ROAD", "TRACK")):
-            heading = f"{heading} LINE"
+    if cfg_mode in ("merge_all", "custom") and isinstance(cfg_groups, list) and cfg_groups:
+        for grp in cfg_groups:
+            if not isinstance(grp, dict):
+                continue
+            blk = _format_won_custom_group(grp, line_entries, possession, nwr_ways, station_names, line_width)
+            if blk:
+                blocks.append(blk)
+    else:
+        # Fold auto-included isolated tracks (e.g. Platform 1, Up Bay Siding) into the
+        # adjacent main line heading rather than emitting verbose internal points/buffer blocks.
+        main_lines = [ln for ln in line_entries if not ln.get("is_isolated")]
+        isolated_lines = [ln for ln in line_entries if ln.get("is_isolated")]
+        isolated_by_main = _assign_isolated_to_main_lines(possession, main_lines, isolated_lines)
+        render_lines = main_lines if main_lines else line_entries
 
-        attached_iso = isolated_by_main.get(idx) if main_lines else None
-        if attached_iso:
-            heading = ", ".join([heading, *attached_iso])
+        for idx, ln in enumerate(render_lines):
+            heading = _resolve_won_line_heading(ln, idx, line_entries, possession, nwr_ways)
+            attached_iso = isolated_by_main.get(idx) if main_lines else None
+            if attached_iso:
+                heading = ", ".join([heading, *attached_iso])
 
-        from_specs = _extract_limit_specs(ln, "from")
-        to_specs = _extract_limit_specs(ln, "to")
-        from_str = _format_won_limit_side(from_specs, station_names)
-        to_str = _format_won_limit_side(to_specs, station_names)
+            from_specs = _extract_limit_specs(ln, "from")
+            to_specs = _extract_limit_specs(ln, "to")
+            from_str = _format_won_limit_side(from_specs, station_names)
+            to_str = _format_won_limit_side(to_specs, station_names)
 
-        sentence = f"Between {from_str} and {to_str}."
-        wrapped = textwrap.fill(sentence, width=line_width)
-        blocks.append(f"{heading}:\n{wrapped}")
+            sentence = f"Between {from_str} and {to_str}."
+            wrapped = textwrap.fill(sentence, width=line_width)
+            blocks.append(f"{heading}:\n{wrapped}")
 
     if include_header and (possession.get("notes") or "").strip():
         notes_wrapped = textwrap.fill(f"Notes: {possession['notes'].strip()}", width=line_width)

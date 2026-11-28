@@ -103,6 +103,30 @@ class PossessionStylePayload(BaseModel):
     labels: Optional[str] = None
 
 
+class WonGroupPayload(BaseModel):
+    """A single merged WON entry configuration (line order, heading override, and ticked limits)."""
+
+    heading_override: Optional[str] = None
+    line_indices: list[int] = Field(default_factory=list)
+    from_limit_keys: list[str] = Field(default_factory=list)
+    to_limit_keys: list[str] = Field(default_factory=list)
+
+
+class WonConfigPayload(BaseModel):
+    """Per-possession WON export merge & blocking-point selection configuration."""
+
+    mode: str = "separate"
+    groups: list[WonGroupPayload] = Field(default_factory=list)
+
+
+class WonPreviewPayload(BaseModel):
+    """Request body for live WON preview and optional persistence of merge layout."""
+
+    include_header: bool = True
+    won_config: Optional[WonConfigPayload] = None
+    save: bool = False
+
+
 class WorksitePayload(BaseModel):
     """Request body for adding an inner Engineering Supervisor (ES) worksite."""
 
@@ -344,40 +368,100 @@ def api_update_possession_style(possession_id: int, body: PossessionStylePayload
     return updated
 
 
-@router.get("/api/possessions/{possession_id}/won")
-def api_export_possession_won(
+def _build_won_export_response(
+    cur: Any,
     possession_id: int,
-    include_header: bool = Query(True),
+    include_header: bool,
+    won_config: Optional[dict[str, Any]] = None,
+    save_config: bool = False,
 ) -> dict[str, Any]:
-    """Return Weekly Operating Notice (WON) formatted text for a possession."""
+    """Load a possession, optionally persist ``won_config``, and format WON text."""
+    ensure_possessions_tables(cur)
+    cur.execute("SELECT * FROM engineers_possessions WHERE id = %s", (possession_id,))
+    row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Possession not found")
+    poss = _serialize_row(row)
+
+    saved = False
+    if save_config and won_config is not None:
+        merged_style = dict(poss.get("render_style") or {})
+        merged_style["won_config"] = won_config
+        cur.execute(
+            """
+            UPDATE engineers_possessions
+            SET render_style = %s::jsonb, updated_at = NOW()
+            WHERE id = %s
+            """,
+            (json.dumps(merged_style), possession_id),
+        )
+        poss["render_style"] = merged_style
+        saved = True
+
     station_names: dict[str, str] = {}
-    with get_conn() as conn:
-        with conn.cursor(row_factory=dict_row) as cur:
-            ensure_possessions_tables(cur)
-            cur.execute("SELECT * FROM engineers_possessions WHERE id = %s", (possession_id,))
-            row = cur.fetchone()
-            if not row:
-                raise HTTPException(status_code=404, detail="Possession not found")
-            poss = _serialize_row(row)
-            stn_codes = extract_won_station_codes(poss)
-            if stn_codes:
-                cur.execute(
-                    "SELECT UPPER(abbrev) AS abbrev, longname FROM stations WHERE UPPER(abbrev) = ANY(%s)",
-                    (stn_codes,),
-                )
-                for sr in cur.fetchall():
-                    if sr.get("abbrev") and sr.get("longname"):
-                        station_names[sr["abbrev"]] = str(sr["longname"]).strip().title()
-    text = format_possession_won_text(poss, include_header=include_header, station_names=station_names)
+    stn_codes = extract_won_station_codes(poss)
+    if stn_codes:
+        cur.execute(
+            "SELECT UPPER(abbrev) AS abbrev, longname FROM stations WHERE UPPER(abbrev) = ANY(%s)",
+            (stn_codes,),
+        )
+        for sr in cur.fetchall():
+            if sr.get("abbrev") and sr.get("longname"):
+                station_names[sr["abbrev"]] = str(sr["longname"]).strip().title()
+
+    effective_cfg = won_config if won_config is not None else (poss.get("render_style") or {}).get("won_config")
+    text = format_possession_won_text(
+        poss,
+        include_header=include_header,
+        station_names=station_names,
+        won_config=effective_cfg,
+    )
     base_slug = (poss.get("won_ref") or poss.get("title") or f"possession_{possession_id}").strip()
-    safe_slug = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in base_slug).strip("_") or f"possession_{possession_id}"
+    safe_slug = (
+        "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in base_slug).strip("_")
+        or f"possession_{possession_id}"
+    )
     return {
         "id": possession_id,
         "title": poss.get("title"),
         "won_ref": poss.get("won_ref"),
         "filename": f"{safe_slug}_WON.txt",
         "text": text,
+        "won_config": effective_cfg,
+        "saved": saved,
     }
+
+
+@router.get("/api/possessions/{possession_id}/won")
+def api_export_possession_won(
+    possession_id: int,
+    include_header: bool = Query(True),
+) -> dict[str, Any]:
+    """Return Weekly Operating Notice (WON) formatted text for a possession."""
+    with get_conn() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            return _build_won_export_response(cur, possession_id, include_header=include_header)
+
+
+@router.post("/api/possessions/{possession_id}/won")
+def api_preview_or_save_possession_won(
+    possession_id: int,
+    body: WonPreviewPayload,
+) -> dict[str, Any]:
+    """Preview WON text with custom merge/blocking-point config, optionally persisting to PostgreSQL."""
+    cfg_dict = body.won_config.model_dump() if body.won_config is not None else None
+    with get_conn() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            result = _build_won_export_response(
+                cur,
+                possession_id,
+                include_header=body.include_header,
+                won_config=cfg_dict,
+                save_config=body.save,
+            )
+            if body.save:
+                conn.commit()
+    return result
 
 
 @router.delete("/api/possessions/{possession_id}")
