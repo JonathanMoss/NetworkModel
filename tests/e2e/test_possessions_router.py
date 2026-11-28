@@ -33,7 +33,11 @@ def client(monkeypatch):
             {"ways": [], "markers": [], "bbox": None},
         ),
     )
-    monkeypatch.setattr(poss_router, "detect_isolated_possession_tracks", lambda *_a: [])
+    monkeypatch.setattr(
+        poss_router,
+        "detect_isolated_possession_tracks",
+        lambda *_a: [{"line_name": "Platform 1", "is_isolated": True, "from_limits": [], "to_limits": []}],
+    )
     with TestClient(main.app) as tc:
         yield tc
 
@@ -103,6 +107,9 @@ def test_possessions_crud_and_worksites_e2e(client, monkeypatch):
     )
     assert r_create.status_code == 200
     assert r_create.json()["id"] == 1
+    assert len(r_create.json()["isolated_suggestions"]) == 1
+    assert "preview_tps_geometry" in r_create.json()["isolated_suggestions"][0]
+    assert "preview_nwr_geometry" in r_create.json()["isolated_suggestions"][0]
 
     # PUT /api/possessions/{id} (200 + 404)
     monkeypatch.setattr(
@@ -196,4 +203,22 @@ def test_possessions_crud_and_worksites_e2e(client, monkeypatch):
     assert r_trks.status_code == 200
     assert r_trks.json()["elr"] == "MLN1"
     assert r_trks.json()["tracks"][0]["track_id"] == "1100"
+
+    # GET /api/possessions/tps-segment
+    monkeypatch.setattr(
+        poss_router,
+        "find_tps_segment_at_point",
+        lambda _cur, x, y, max_dist=18.0: {
+            "key": "points:743|signal:101",
+            "from_limit": {"asset_type": "signal", "asset_id": 101, "label": "SIG: SC5591", "qualifier": "at"},
+            "to_limit": {"asset_type": "points", "asset_id": 743, "label": "POINTS: 743", "qualifier": "at"},
+            "label": "SIG: SC5591 → POINTS: 743",
+            "tps_coords": [[0.0, 0.0], [100.0, 0.0]],
+        },
+    )
+    monkeypatch.setattr(poss_router, "get_conn", lambda: FakeConnection(FakeCursor()))
+    r_seg = client.get("/api/possessions/tps-segment?x=50&y=0")
+    assert r_seg.status_code == 200
+    assert r_seg.json()["segment"]["label"] == "SIG: SC5591 → POINTS: 743"
+
 

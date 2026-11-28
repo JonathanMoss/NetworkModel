@@ -45,11 +45,15 @@ function resolvePossessionRenderStyle(poss, isNwr, isActive) {
 function drawPossessionsOverlay(targetCtx, targetView) {
   const isNwr = targetView === "nwr";
   const layerOn = isNwr ? STATE.nwrLayers?.possessions : STATE.layers?.possessions;
-  if (!layerOn) return;
+  const hoverIso = STATE.hoverIsolatedPreview;
+  const hoverSeg = !isNwr ? STATE.hoverTrackSegment : null;
+  const draftSegs = !isNwr && Array.isArray(STATE.pickedDraftSegments) ? STATE.pickedDraftSegments : [];
+  const hasAnyPreview = Boolean(hoverIso || hoverSeg || draftSegs.length);
+  if (!layerOn && !hasAnyPreview) return;
   const list = STATE.possessions || [];
-  if (!list.length) return;
   const visibleIds = STATE.visiblePossessionIds;
-  if (!visibleIds || !visibleIds.size) return;
+  const hasVisiblePoss = layerOn && list.length > 0 && visibleIds && visibleIds.size > 0;
+  if (!hasVisiblePoss && !hasAnyPreview) return;
 
   const c = targetCtx.canvas || (isNwr ? nwrCanvas : canvas);
   const w = c.clientWidth;
@@ -64,7 +68,7 @@ function drawPossessionsOverlay(targetCtx, targetView) {
 
   targetCtx.save();
 
-  for (const poss of list) {
+  for (const poss of hasVisiblePoss ? list : []) {
     if (poss.status === "Cancelled") continue;
     if (!visibleIds.has(poss.id)) continue;
     const geom = isNwr ? poss.nwr_geometry : poss.tps_geometry;
@@ -229,6 +233,153 @@ function drawPossessionsOverlay(targetCtx, targetView) {
         }
       }
     }
+  }
+
+  // 4. Hover preview highlight for an Isolated Track suggestion (bright cyan glow)
+  if (hoverIso) {
+    const pGeom = isNwr ? hoverIso.preview_nwr_geometry : hoverIso.preview_tps_geometry;
+    if (pGeom) {
+      for (const way of pGeom.ways || []) {
+        const pts = way.coords || [];
+        if (pts.length < 2) continue;
+        targetCtx.beginPath();
+        const [px0, py0] = toScreen(pts[0][0], pts[0][1]);
+        targetCtx.moveTo(px0, py0);
+        for (let i = 1; i < pts.length; i++) {
+          const [pxi, pyi] = toScreen(pts[i][0], pts[i][1]);
+          targetCtx.lineTo(pxi, pyi);
+        }
+        targetCtx.save();
+        targetCtx.strokeStyle = "#22d3ee";
+        targetCtx.globalAlpha = 0.45;
+        targetCtx.lineWidth = isNwr ? 8.5 : 16;
+        targetCtx.lineCap = "round";
+        targetCtx.lineJoin = "round";
+        targetCtx.stroke();
+        targetCtx.restore();
+
+        targetCtx.strokeStyle = "#67e8f9";
+        targetCtx.lineWidth = isNwr ? 3.2 : 5.5;
+        targetCtx.lineCap = "round";
+        targetCtx.setLineDash([]);
+        targetCtx.stroke();
+      }
+      const pMarkers = pGeom.markers || [];
+      for (let i = 0; i < pMarkers.length; i++) {
+        const pm = pMarkers[i];
+        if (pm.x === null || pm.x === undefined || pm.y === null || pm.y === undefined) continue;
+        const [sx, sy] = toScreen(pm.x, pm.y);
+        targetCtx.beginPath();
+        targetCtx.arc(sx, sy, isNwr ? 5.5 : 7, 0, Math.PI * 2);
+        targetCtx.fillStyle = "#06b6d4";
+        targetCtx.fill();
+        targetCtx.strokeStyle = "#ffffff";
+        targetCtx.lineWidth = 1.8;
+        targetCtx.stroke();
+        if (i === 0 && hoverIso.line_name) {
+          const tag = `Preview: ${hoverIso.line_name}`;
+          targetCtx.font = "700 10.5px Inter, sans-serif";
+          const tw = targetCtx.measureText(tag).width;
+          targetCtx.fillStyle = "rgba(8, 47, 73, 0.94)";
+          targetCtx.fillRect(sx + 10, sy - 10, tw + 10, 18);
+          targetCtx.strokeStyle = "#22d3ee";
+          targetCtx.lineWidth = 1.3;
+          targetCtx.strokeRect(sx + 10, sy - 10, tw + 10, 18);
+          targetCtx.fillStyle = "#cffafe";
+          targetCtx.textBaseline = "middle";
+          targetCtx.fillText(tag, sx + 15, sy - 1);
+        }
+      }
+    }
+  }
+
+  // 5. Draft extra track segments picked in the open possession editor (TPS view)
+  if (draftSegs.length) {
+    for (const seg of draftSegs) {
+      const pts = seg.tps_coords || [];
+      if (pts.length < 2) continue;
+      targetCtx.beginPath();
+      const [dx0, dy0] = toScreen(pts[0][0], pts[0][1]);
+      targetCtx.moveTo(dx0, dy0);
+      for (let i = 1; i < pts.length; i++) {
+        const [dxi, dyi] = toScreen(pts[i][0], pts[i][1]);
+        targetCtx.lineTo(dxi, dyi);
+      }
+      targetCtx.save();
+      targetCtx.strokeStyle = "#10b981";
+      targetCtx.globalAlpha = 0.38;
+      targetCtx.lineWidth = 13;
+      targetCtx.lineCap = "round";
+      targetCtx.lineJoin = "round";
+      targetCtx.stroke();
+      targetCtx.restore();
+
+      targetCtx.strokeStyle = "#34d399";
+      targetCtx.lineWidth = 4.5;
+      targetCtx.lineCap = "round";
+      targetCtx.setLineDash([6, 4]);
+      targetCtx.stroke();
+      targetCtx.setLineDash([]);
+    }
+  }
+
+  // 6. Live TPS hover-highlight for "+ Pick Track" mode (cyan = add, rose = remove)
+  if (hoverSeg && Array.isArray(hoverSeg.tps_coords) && hoverSeg.tps_coords.length >= 2) {
+    const pts = hoverSeg.tps_coords;
+    const isRem = Boolean(hoverSeg.isAdded);
+    const glowCol = isRem ? "#f43f5e" : "#22d3ee";
+    const coreCol = isRem ? "#fda4af" : "#67e8f9";
+    const bgCol = isRem ? "rgba(76, 5, 25, 0.94)" : "rgba(8, 47, 73, 0.94)";
+    const txtCol = isRem ? "#ffe4e6" : "#cffafe";
+
+    targetCtx.beginPath();
+    const [hx0, hy0] = toScreen(pts[0][0], pts[0][1]);
+    targetCtx.moveTo(hx0, hy0);
+    for (let i = 1; i < pts.length; i++) {
+      const [hxi, hyi] = toScreen(pts[i][0], pts[i][1]);
+      targetCtx.lineTo(hxi, hyi);
+    }
+    targetCtx.save();
+    targetCtx.strokeStyle = glowCol;
+    targetCtx.globalAlpha = 0.48;
+    targetCtx.lineWidth = 16;
+    targetCtx.lineCap = "round";
+    targetCtx.lineJoin = "round";
+    targetCtx.stroke();
+    targetCtx.restore();
+
+    targetCtx.strokeStyle = coreCol;
+    targetCtx.lineWidth = 5.5;
+    targetCtx.lineCap = "round";
+    targetCtx.setLineDash([]);
+    targetCtx.stroke();
+
+    // Endpoint dots & action badge
+    for (const endPt of [pts[0], pts[pts.length - 1]]) {
+      const [ex, ey] = toScreen(endPt[0], endPt[1]);
+      targetCtx.beginPath();
+      targetCtx.arc(ex, ey, 6.5, 0, Math.PI * 2);
+      targetCtx.fillStyle = glowCol;
+      targetCtx.fill();
+      targetCtx.strokeStyle = "#ffffff";
+      targetCtx.lineWidth = 1.6;
+      targetCtx.stroke();
+    }
+
+    const mid = pts[Math.floor(pts.length / 2)];
+    const [mx, my] = toScreen(mid[0], mid[1]);
+    const actionPrefix = isRem ? "− Remove: " : "+ Add: ";
+    const tag = `${actionPrefix}${hoverSeg.label || "Track segment"}`;
+    targetCtx.font = "700 10.5px Inter, sans-serif";
+    const tw = targetCtx.measureText(tag).width;
+    targetCtx.fillStyle = bgCol;
+    targetCtx.fillRect(mx - tw / 2 - 6, my - 24, tw + 12, 18);
+    targetCtx.strokeStyle = glowCol;
+    targetCtx.lineWidth = 1.3;
+    targetCtx.strokeRect(mx - tw / 2 - 6, my - 24, tw + 12, 18);
+    targetCtx.fillStyle = txtCol;
+    targetCtx.textBaseline = "middle";
+    targetCtx.fillText(tag, mx - tw / 2, my - 15);
   }
 
   targetCtx.restore();

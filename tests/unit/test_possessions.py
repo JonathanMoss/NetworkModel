@@ -294,6 +294,41 @@ def test_resolve_multi_from_to_fan_in_deduplicates_shared_trunk(monkeypatch):
     assert len(tps_g["ways"]) == 2
     assert tps_g["ways"][1]["coords"] == [[0.0, 20.0], [50.0, 0.0]]
 
+    # Extra user-picked track segments add TPS/NWR ways without adding extra PLB markers
+    cur2 = FakeCursor(
+        responses=[
+            [{"node_id": 1, "netx": 0.0, "nety": 0.0, "km_region_id": 5, "km_value": 1000}],
+            [{"pk": 3, "signal_id": 300, "name": "T300", "master_name": "T300", "start_node_id": 29, "end_node_id": 30, "point_node_id": None, "x": 100.0, "y": 0.0, "km_region_id": 5}],
+            [{"netx": 100.0, "nety": 0.0, "km_region_id": 5, "km_value": 2000}],
+            [{"node_id": 2, "netx": 0.0, "nety": 20.0, "km_region_id": 5, "km_value": 1000}],
+            [{"pk": 3, "signal_id": 300, "name": "T300", "master_name": "T300", "start_node_id": 29, "end_node_id": 30, "point_node_id": None, "x": 100.0, "y": 0.0, "km_region_id": 5}],
+            [{"netx": 100.0, "nety": 0.0, "km_region_id": 5, "km_value": 2000}],
+        ]
+    )
+    tps_g2, nwr_g2 = poss.resolve_possession_geometries(
+        cur2,
+        {
+            "lines": [
+                {
+                    "line_name": "Up Main",
+                    "limit_mode": "signal_points",
+                    "from_limits": [{"asset_type": "node", "asset_id": 1, "label": "Start"}],
+                    "to_limits": [{"asset_type": "signal", "asset_id": 3, "label": "T300"}],
+                    "extra_segments": [
+                        {
+                            "from_limit": {"asset_type": "node", "asset_id": 2, "label": "Spur"},
+                            "to_limit": {"asset_type": "signal", "asset_id": 3, "label": "T300"},
+                            "label": "Spur → T300",
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+    assert len(tps_g2["markers"]) == 2
+    assert len(tps_g2["ways"]) == 2
+    assert len(nwr_g2["ways"]) == 3
+
 
 def test_format_possession_won_text_exact_uk_format():
     """Formats multi-line possessions in authentic UK Weekly Operating Notice (WON) wording."""
@@ -361,3 +396,43 @@ def test_format_possession_won_text_exact_uk_format():
         "UP FAST LINE, PLATFORM 1, UP BAY SIDING:\n"
         "Between BEYOND Signal SC3594 and ON THE APPROACH TO Signal LS3580."
     )
+
+    # Multi-main-line possession: isolated tracks fold into their spatially adjacent main line
+    multi_stafford = {
+        "title": "TEST",
+        "tps_geometry": {
+            "ways": [
+                {"line_name": "Up Fast", "coords": [[0.0, 0.0], [100.0, 0.0]]},
+                {"line_name": "Down Fast/Up Slow/Down Slow", "coords": [[0.0, 36.0], [100.0, 36.0]]},
+                {"line_name": "Platform 1", "coords": [[20.0, -12.0], [80.0, -12.0]]},
+                {"line_name": "Up Bay Siding", "coords": [[30.0, -24.0], [60.0, -24.0]]},
+                {"line_name": "Platform 3", "coords": [[20.0, 24.0], [80.0, 24.0]]},
+                {"line_name": "Up & Down Goods Line", "coords": [[20.0, 48.0], [80.0, 48.0]]},
+                {"line_name": "Platform 6", "coords": [[20.0, 60.0], [80.0, 60.0]]},
+            ]
+        },
+        "lines": [
+            {
+                "line_name": "Up Fast",
+                "from_limits": [{"asset_type": "points", "label": "POINTS: 780B"}],
+                "to_limits": [{"asset_type": "signal", "label": "SIG: CH102"}],
+            },
+            {
+                "line_name": "Down Fast/Up Slow/Down Slow",
+                "from_limits": [{"asset_type": "signal", "label": "SIG: LS3569"}],
+                "to_limits": [{"asset_type": "signal", "label": "SIG: SC5607"}],
+            },
+            {"line_name": "Platform 3", "is_isolated": True, "from_limits": [], "to_limits": []},
+            {"line_name": "Platform 1", "is_isolated": True, "from_limits": [], "to_limits": []},
+            {"line_name": "Up Bay Siding", "is_isolated": True, "from_limits": [], "to_limits": []},
+            {"line_name": "Up & Down Goods Line", "is_isolated": True, "from_limits": [], "to_limits": []},
+            {"line_name": "Platform 6", "is_isolated": True, "from_limits": [], "to_limits": []},
+            {"line_name": "Platform 6", "is_isolated": True, "from_limits": [], "to_limits": []},
+        ],
+    }
+    multi_won = poss.format_possession_won_text(multi_stafford, include_header=False)
+    assert "UP FAST LINE, PLATFORM 1, UP BAY SIDING:\nBetween No. 780B points and Signal CH102." in multi_won
+    assert (
+        "DOWN FAST/UP SLOW/DOWN SLOW LINE, PLATFORM 3, UP & DOWN GOODS LINE, PLATFORM 6:\n"
+        "Between Signal LS3569 and Signal SC5607."
+    ) in multi_won
