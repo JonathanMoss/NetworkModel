@@ -436,3 +436,36 @@ def test_format_possession_won_text_exact_uk_format():
         "DOWN FAST/UP SLOW/DOWN SLOW LINE, PLATFORM 3, UP & DOWN GOODS LINE, PLATFORM 6:\n"
         "Between Signal LS3569 and Signal SC5607."
     ) in multi_won
+
+    # Merged single entry with custom line ordering + ticked blocking points + heading override
+    merged_cfg = {
+        "mode": "merge_all",
+        "groups": [
+            {
+                "heading_override": "",
+                "line_indices": [0, 3, 4],
+                "from_limit_keys": ["0:from:0", "0:from:0"],
+                "to_limit_keys": ["0:to:0", "1:to:0"],
+            }
+        ],
+    }
+    merged_won = poss.format_possession_won_text(multi_stafford, include_header=False, won_config=merged_cfg)
+    assert merged_won.strip() == (
+        "UP FAST LINE, PLATFORM 1, UP BAY SIDING:\n"
+        "Between No. 780B points and Signal CH102 and Signal SC5607."
+    )
+
+    override_cfg = {
+        "mode": "custom",
+        "groups": [
+            {
+                "heading_override": "All Lines",
+                "line_indices": [0, 1],
+                "from_limit_keys": ["0:from:0", "1:from:0"],
+                "to_limit_keys": ["0:to:0", "1:to:0"],
+            }
+        ],
+    }
+    multi_stafford["render_style"] = {"won_config": override_cfg}
+    override_won = poss.format_possession_won_text(multi_stafford, include_header=False)
+    assert "ALL LINES:\nBetween No. 780B points and Signal LS3569 and Signal CH102 and Signal\nSC5607." in override_won

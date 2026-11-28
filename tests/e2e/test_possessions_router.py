@@ -221,4 +221,34 @@ def test_possessions_crud_and_worksites_e2e(client, monkeypatch):
     assert r_seg.status_code == 200
     assert r_seg.json()["segment"]["label"] == "SIG: SC5591 → POINTS: 743"
 
+    # POST /api/possessions/1/won (live preview + save merged layout)
+    monkeypatch.setattr(
+        poss_router,
+        "get_conn",
+        lambda: FakeConnection(FakeCursor(responses=[[sample_poss]])),
+    )
+    r_won_post = client.post(
+        "/api/possessions/1/won",
+        json={
+            "include_header": False,
+            "save": True,
+            "won_config": {
+                "mode": "merge_all",
+                "groups": [
+                    {
+                        "heading_override": "ALL LINES",
+                        "line_indices": [0],
+                        "from_limit_keys": ["0:from:0"],
+                        "to_limit_keys": ["0:to:0"],
+                    }
+                ],
+            },
+        },
+    )
+    assert r_won_post.status_code == 200
+    body = r_won_post.json()
+    assert body["saved"] is True
+    assert "ALL LINES:" in body["text"]
+
+
 
