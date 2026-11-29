@@ -48,7 +48,13 @@ function drawPossessionsOverlay(targetCtx, targetView) {
   const hoverIso = STATE.hoverIsolatedPreview;
   const hoverSeg = !isNwr ? STATE.hoverTrackSegment : null;
   const draftSegs = !isNwr && Array.isArray(STATE.pickedDraftSegments) ? STATE.pickedDraftSegments : [];
-  const hasAnyPreview = Boolean(hoverIso || hoverSeg || draftSegs.length);
+  const possFormEl = typeof document !== "undefined" ? document.getElementById("poss-form") : null;
+  const isPossFormOpen = Boolean(possFormEl && !possFormEl.classList.contains("hidden"));
+  const stagedLims =
+    !isNwr && isPossFormOpen && Array.isArray(STATE.stagedPossessionLimits)
+      ? STATE.stagedPossessionLimits
+      : [];
+  const hasAnyPreview = Boolean(hoverIso || hoverSeg || draftSegs.length || stagedLims.length);
   if (!layerOn && !hasAnyPreview) return;
   const list = STATE.possessions || [];
   const visibleIds = STATE.visiblePossessionIds;
@@ -380,6 +386,86 @@ function drawPossessionsOverlay(targetCtx, targetView) {
     targetCtx.fillStyle = txtCol;
     targetCtx.textBaseline = "middle";
     targetCtx.fillText(tag, mx - tw / 2, my - 15);
+  }
+
+  // 7. Batch Pre-Selected ("Staged") Limits numbered rings on TPS schematic (colour-coded by From/To role)
+  if (stagedLims.length) {
+    const formLines = typeof POSS_FORM_LINES !== "undefined" && Array.isArray(POSS_FORM_LINES) ? POSS_FORM_LINES : [];
+    for (let i = 0; i < stagedLims.length; i++) {
+      const s = stagedLims[i];
+      if (s.x === null || s.x === undefined || s.y === null || s.y === undefined) continue;
+      const [sx, sy] = toScreen(s.x, s.y);
+      const isHovered = STATE.hoverStagedLimitKey === s.key;
+      const r = isHovered ? 13 : 9.5;
+      const roles = typeof getStagedAssetAssignments === "function" ? getStagedAssetAssignments(formLines, s) : [];
+      const hasFrom = roles.some((rl) => rl.side === "from");
+      const hasTo = roles.some((rl) => rl.side === "to");
+      const roleTag = hasFrom && hasTo ? "FROM/TO" : hasFrom ? "FROM" : hasTo ? "TO" : "";
+      const fillCol =
+        hasFrom && hasTo
+          ? "#d97706"
+          : hasFrom
+          ? "#dc2626"
+          : hasTo
+          ? "#059669"
+          : isHovered
+          ? "#d946ef"
+          : "#7e22ce";
+      const haloCol =
+        hasFrom && hasTo
+          ? "#fbbf24"
+          : hasFrom
+          ? "#f87171"
+          : hasTo
+          ? "#34d399"
+          : isHovered
+          ? "#f0abfc"
+          : "#a855f7";
+
+      // Outer halo ring
+      targetCtx.save();
+      targetCtx.beginPath();
+      targetCtx.arc(sx, sy, r + 4, 0, Math.PI * 2);
+      targetCtx.strokeStyle = haloCol;
+      targetCtx.globalAlpha = isHovered ? 0.68 : 0.38;
+      targetCtx.lineWidth = isHovered ? 6 : 4;
+      targetCtx.stroke();
+      targetCtx.restore();
+
+      // Crisp marker circle
+      targetCtx.beginPath();
+      targetCtx.arc(sx, sy, r, 0, Math.PI * 2);
+      targetCtx.fillStyle = fillCol;
+      targetCtx.fill();
+      targetCtx.strokeStyle = "#ffffff";
+      targetCtx.lineWidth = 1.8;
+      targetCtx.stroke();
+
+      // Index number inside circle
+      targetCtx.font = "700 9.5px Inter, sans-serif";
+      targetCtx.fillStyle = "#ffffff";
+      targetCtx.textAlign = "center";
+      targetCtx.textBaseline = "middle";
+      targetCtx.fillText(String(i + 1), sx, sy + 0.5);
+      targetCtx.textAlign = "left";
+
+      // Label tag when hovered or zoomed in
+      if (isHovered || cam.zoom >= 0.35) {
+        const tag = roleTag ? `#${i + 1} ${roleTag} • ${s.label}` : `#${i + 1} ${s.label}`;
+        targetCtx.font = "700 10px Inter, sans-serif";
+        const tw = targetCtx.measureText(tag).width;
+        const bx = sx + r + 6;
+        const by = sy - 9;
+        targetCtx.fillStyle = "rgba(15, 23, 42, 0.94)";
+        targetCtx.fillRect(bx - 4, by, tw + 8, 17);
+        targetCtx.strokeStyle = haloCol;
+        targetCtx.lineWidth = 1.3;
+        targetCtx.strokeRect(bx - 4, by, tw + 8, 17);
+        targetCtx.fillStyle = "#f8fafc";
+        targetCtx.textBaseline = "middle";
+        targetCtx.fillText(tag, bx, by + 8.5);
+      }
+    }
   }
 
   targetCtx.restore();

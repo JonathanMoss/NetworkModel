@@ -145,6 +145,9 @@ const STATE = {
   hoverIsolatedPreview: null,
   hoverTrackSegment: null,
   pickedDraftSegments: [],
+  stagedPossessionLimits: [],
+  stagedTargetLineIdx: 0,
+  hoverStagedLimitKey: null,
   highlightGroupFilter: "all",
   highlight: {
     ways: [],

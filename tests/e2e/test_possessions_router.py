@@ -250,5 +250,35 @@ def test_possessions_crud_and_worksites_e2e(client, monkeypatch):
     assert body["saved"] is True
     assert "ALL LINES:" in body["text"]
 
+    # GET /api/possessions/asset-line (station track match & NWR track_id fallback)
+    monkeypatch.setattr(poss_router, "get_asset_geo_point", lambda *_a: {"track_id": "1100", "elr": "LEC3"})
+    monkeypatch.setattr(
+        poss_router,
+        "get_conn",
+        lambda: FakeConnection(
+            FakeCursor(
+                responses=[
+                    [{"point_node_id": 10, "end_node_id": 10, "start_node_id": 9, "x": 120.0, "y": 40.0}],
+                    [{"name": "U-3", "longname": "3"}],
+                ]
+            )
+        ),
+    )
+    r_al = client.get("/api/possessions/asset-line?asset_type=signal&asset_id=47153")
+    assert r_al.status_code == 200
+    assert r_al.json()["line_name"] == "Platform 3"
+
+    monkeypatch.setattr(
+        poss_router,
+        "get_conn",
+        lambda: FakeConnection(
+            FakeCursor(responses=[[{"node_id": 55, "netx": 10.0, "nety": 20.0}], []])
+        ),
+    )
+    r_al2 = client.get("/api/possessions/asset-line?asset_type=node&asset_id=55")
+    assert r_al2.status_code == 200
+    assert r_al2.json()["line_name"] == "Up Main Fast"
+
+
 
 

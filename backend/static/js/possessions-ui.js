@@ -285,6 +285,7 @@ function renderPossessionLinesEditor() {
       </div>`;
   }).join("");
   syncPickedDraftSegmentsToState();
+  if (typeof renderStagedLimitsTray === "function") renderStagedLimitsTray();
 }
 
 window.addPossessionLine = function () {
@@ -350,6 +351,8 @@ window.startPossessionMapPick = function (target) {
     const ln = POSS_FORM_LINES[target.idx];
     const lbl = (ln?.line_name || "").trim() || `Line ${target.idx + 1}`;
     msg = `${lbl}: Hover a track on TPS schematic to preview, click to add/remove (Esc or Done to finish).`;
+  } else if (target && typeof target === "object" && target.kind === "batch_stage") {
+    msg = "Batch Select: Click Signals, Points, or Buffers on the TPS map to stage them (click again to remove, Esc or Done to finish).";
   } else if (target === "ws_start") {
     msg = "Click a Signal, Points, or Node for Worksite Start (WMB)...";
   } else if (target === "ws_end") {
@@ -364,6 +367,10 @@ function cancelPossessionMapPick() {
     STATE.possessionPickTarget &&
     typeof STATE.possessionPickTarget === "object" &&
     STATE.possessionPickTarget.kind === "line_track";
+  const wasBatchStage =
+    STATE.possessionPickTarget &&
+    typeof STATE.possessionPickTarget === "object" &&
+    STATE.possessionPickTarget.kind === "batch_stage";
   STATE.possessionPickTarget = null;
   STATE.hoverTrackSegment = null;
   if (typeof resetTrackPickHoverState === "function") resetTrackPickHoverState();
@@ -371,6 +378,8 @@ function cancelPossessionMapPick() {
   if (wasTrackPick) {
     renderPossessionLinesEditor();
     requestRender();
+  } else if (wasBatchStage && typeof renderStagedLimitsTray === "function") {
+    renderStagedLimitsTray();
   }
 }
 
@@ -516,6 +525,8 @@ function hydrateLineForEditor(ln) {
 window.openEditPossessionForm = function (possessionId) {
   const poss = (STATE.possessions || []).find((p) => p.id === possessionId);
   if (!poss) return;
+  cancelPossessionMapPick();
+  if (typeof clearStagedPossessionLimits === "function") clearStagedPossessionLimits();
   document.getElementById("poss-ws-form")?.classList.add("hidden");
   document.getElementById("poss-form")?.classList.remove("hidden");
   document.getElementById("poss-form-title").textContent = `Edit Possession #${poss.id}`;
@@ -738,10 +749,16 @@ function renderPossessionsList() {
     drawer.classList.toggle("hidden");
     if (!drawer.classList.contains("hidden")) {
       loadPossessions();
+    } else {
+      cancelPossessionMapPick();
+      if (typeof clearStagedPossessionLimits === "function") clearStagedPossessionLimits();
+      form?.classList.add("hidden");
     }
   });
   document.getElementById("btn-close-possessions")?.addEventListener("click", () => {
     cancelPossessionMapPick();
+    if (typeof clearStagedPossessionLimits === "function") clearStagedPossessionLimits();
+    form?.classList.add("hidden");
     drawer.classList.add("hidden");
   });
   document.getElementById("btn-cancel-poss-pick")?.addEventListener("click", cancelPossessionMapPick);
@@ -750,6 +767,8 @@ function renderPossessionsList() {
   document.getElementById("btn-poss-hide-all")?.addEventListener("click", hideAllPossessions);
 
   document.getElementById("btn-new-possession")?.addEventListener("click", () => {
+    cancelPossessionMapPick();
+    if (typeof clearStagedPossessionLimits === "function") clearStagedPossessionLimits();
     wsForm?.classList.add("hidden");
     form?.reset();
     document.getElementById("poss-edit-id").value = "";
@@ -761,6 +780,7 @@ function renderPossessionsList() {
 
   document.getElementById("btn-cancel-poss-form")?.addEventListener("click", () => {
     cancelPossessionMapPick();
+    if (typeof clearStagedPossessionLimits === "function") clearStagedPossessionLimits();
     form?.classList.add("hidden");
   });
   document.getElementById("btn-cancel-ws-form")?.addEventListener("click", () => {
@@ -941,6 +961,7 @@ function renderPossessionsList() {
       if (res.ok) {
         const saved = await res.json();
         cancelPossessionMapPick();
+        if (typeof clearStagedPossessionLimits === "function") clearStagedPossessionLimits();
         STATE.pickedDraftSegments = [];
         form.classList.add("hidden");
         await loadPossessions();

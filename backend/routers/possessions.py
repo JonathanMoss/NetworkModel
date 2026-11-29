@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from config import ensure_possessions_tables, get_conn
 from ingest_nwr import decode_track_id
+from possession_isolated import friendly_track_label
 from possession_routing import detect_isolated_possession_tracks, find_tps_segment_at_point
 from possessions import (
     extract_won_station_codes,
@@ -16,6 +17,7 @@ from possessions import (
     resolve_possession_geometries,
     resolve_worksite_geometries,
 )
+from routers.asset_handlers.geo import get_asset_geo_point
 
 router = APIRouter(tags=["possessions"])
 
@@ -234,6 +236,72 @@ def api_get_tps_track_segment(
         with conn.cursor(row_factory=dict_row) as cur:
             seg = find_tps_segment_at_point(cur, x, y, max_dist=radius)
             return {"segment": seg}
+
+
+@router.get("/api/possessions/asset-line")
+def api_get_possession_asset_line(
+    asset_type: str = Query(..., description="TPS asset type (signal, points, or node)"),
+    asset_id: int = Query(..., description="Database primary key / node ID"),
+) -> dict[str, Any]:
+    """Resolve the human-readable track/line name and TPS coordinates for a staged limit asset."""
+    atype = asset_type.strip().lower()
+    nid: Optional[int] = None
+    ax: Optional[float] = None
+    ay: Optional[float] = None
+    line_name: Optional[str] = None
+    track_id: Optional[str] = None
+    elr: Optional[str] = None
+
+    with get_conn() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            if atype in ("signal", "points"):
+                cur.execute(
+                    "SELECT point_node_id, end_node_id, start_node_id, x, y FROM signals WHERE pk = %s",
+                    (asset_id,),
+                )
+                row = cur.fetchone()
+                if row:
+                    nid = row.get("point_node_id") or row.get("end_node_id") or row.get("start_node_id")
+                    ax = float(row["x"]) if row.get("x") is not None else None
+                    ay = float(row["y"]) if row.get("y") is not None else None
+            elif atype == "node":
+                cur.execute("SELECT node_id, netx, nety FROM nodes WHERE node_id = %s", (asset_id,))
+                row = cur.fetchone()
+                if row:
+                    nid = int(row["node_id"])
+                    ax = float(row["netx"]) if row.get("netx") is not None else None
+                    ay = float(row["nety"]) if row.get("nety") is not None else None
+
+            if nid is not None:
+                cur.execute(
+                    "SELECT DISTINCT name, longname FROM station_tracks WHERE %s = ANY(node_ids) LIMIT 10",
+                    (int(nid),),
+                )
+                st_rows = cur.fetchall()
+                if st_rows:
+                    lbl = friendly_track_label(st_rows, "")
+                    if lbl:
+                        line_name = lbl
+
+            geo = get_asset_geo_point(cur, atype, asset_id, None)
+            if geo:
+                track_id = geo.get("track_id")
+                elr = geo.get("elr")
+                if not line_name and track_id:
+                    decoded = decode_track_id(str(track_id))
+                    # Strip trailing "(1100)" and title-case for compact UI chip display
+                    base = decoded.split(" (", maxsplit=1)[0].strip().title()
+                    line_name = base if base and base != "Unknown" else str(track_id)
+
+    return {
+        "asset_type": atype,
+        "asset_id": asset_id,
+        "line_name": line_name,
+        "track_id": track_id,
+        "elr": elr,
+        "x": ax,
+        "y": ay,
+    }
 
 
 @router.post("/api/possessions")

@@ -797,5 +797,199 @@
   font-size: 10px;
 }
 
+/* Batch Pre-Selection ("Staged Limits") Drawer Bar & In-Form Tray */
+.poss-staged-drawer-bar {
+  padding: 8px 12px;
+  background: rgba(88, 28, 135, 0.28);
+  border-bottom: 1px solid rgba(192, 132, 252, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11px;
+  color: #f3e8ff;
+}
+.poss-staged-drawer-bar.hidden {
+  display: none;
+}
+.poss-staged-bar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.poss-staged-bar-actions {
+  display: flex;
+  gap: 4px;
+}
+.poss-staged-chips-mini {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.poss-staged-mini-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(192, 132, 252, 0.45);
+  border-radius: 4px;
+  padding: 2px 5px;
+  font-size: 10px;
+  color: #fae8ff;
+}
+.poss-staged-mini-pill button {
+  background: none;
+  border: none;
+  color: #fca5a5;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 11px;
+}
+
+.poss-staged-tray {
+  background: rgba(59, 7, 100, 0.24);
+  border: 1px solid rgba(192, 132, 252, 0.38);
+  border-radius: 7px;
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.poss-staged-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #e9d5ff;
+}
+.poss-staged-head-btns {
+  display: flex;
+  gap: 4px;
+}
+.poss-staged-empty {
+  font-size: 10.5px;
+  color: #cbd5e1;
+  line-height: 1.35;
+}
+.poss-staged-target-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: #cbd5e1;
+}
+.poss-staged-target-select {
+  flex: 1;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  border-radius: 4px;
+  color: #f8fafc;
+  font-size: 11px;
+  padding: 3px 6px;
+}
+.poss-staged-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 165px;
+  overflow-y: auto;
+}
+.poss-staged-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(192, 132, 252, 0.35);
+  border-radius: 5px;
+  padding: 4px 6px;
+  font-size: 11px;
+  color: #f8fafc;
+}
+.poss-staged-chip:hover {
+  border-color: #e879f9;
+  background: rgba(88, 28, 135, 0.38);
+}
+.poss-staged-chip.is-assigned {
+  border-color: rgba(52, 211, 153, 0.45);
+}
+.poss-staged-chip-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.poss-staged-count {
+  display: inline-block;
+  margin-left: 3px;
+  padding: 0 4px;
+  font-size: 9.5px;
+  font-weight: 700;
+  border-radius: 3px;
+  background: rgba(16, 185, 129, 0.25);
+  color: #6ee7b7;
+}
+.poss-staged-line-pill {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 5px;
+  font-size: 9.5px;
+  font-weight: 600;
+  border-radius: 3px;
+  background: rgba(56, 189, 248, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+}
+.poss-staged-chip-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.poss-staged-roles-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.poss-staged-role-pill {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 0 4px;
+  border-radius: 3px;
+  letter-spacing: 0.02em;
+}
+.poss-staged-role-pill.role-from {
+  background: rgba(239, 68, 68, 0.25);
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  color: #fecaca;
+}
+.poss-staged-role-pill.role-to {
+  background: rgba(16, 185, 129, 0.25);
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  color: #a7f3d0;
+}
+.btn-stage-from-on {
+  background: #dc2626 !important;
+  border-color: #f87171 !important;
+  color: #ffffff !important;
+}
+.btn-stage-to-on {
+  background: #059669 !important;
+  border-color: #34d399 !important;
+  color: #ffffff !important;
+}
+.poss-line-card.is-stage-target {
+  border-color: rgba(192, 132, 252, 0.85) !important;
+  box-shadow: 0 0 0 1px rgba(192, 132, 252, 0.4);
+}
+.poss-staged-chip-btns {
+  display: inline-flex;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+
 
 
