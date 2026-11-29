@@ -181,6 +181,7 @@ def ensure_possessions_tables(cur) -> None:
             track_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
             lines JSONB NOT NULL DEFAULT '[]'::jsonb,
             render_style JSONB NOT NULL DEFAULT '{}'::jsonb,
+            limits_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
             tps_geometry JSONB NOT NULL DEFAULT '{}'::jsonb,
             nwr_geometry JSONB NOT NULL DEFAULT '{}'::jsonb,
             created_at TIMESTAMPTZ DEFAULT NOW(),
@@ -195,12 +196,21 @@ def ensure_possessions_tables(cur) -> None:
         "ALTER TABLE engineers_possessions ADD COLUMN IF NOT EXISTS render_style JSONB NOT NULL DEFAULT '{}'::jsonb"
     )
     cur.execute(
+        "ALTER TABLE engineers_possessions ADD COLUMN IF NOT EXISTS limits_confirmed BOOLEAN NOT NULL DEFAULT FALSE"
+    )
+    cur.execute(
         """
         CREATE TABLE IF NOT EXISTS possession_worksites (
             id BIGSERIAL PRIMARY KEY,
             possession_id BIGINT NOT NULL REFERENCES engineers_possessions(id) ON DELETE CASCADE,
             title TEXT NOT NULL,
             es_name TEXT,
+            elr TEXT,
+            nature_of_work TEXT,
+            color TEXT NOT NULL DEFAULT '#06b6d4',
+            render_style JSONB NOT NULL DEFAULT '{}'::jsonb,
+            all_lines BOOLEAN NOT NULL DEFAULT TRUE,
+            selected_lines JSONB NOT NULL DEFAULT '[]'::jsonb,
             wmb_start_label TEXT,
             wmb_end_label TEXT,
             start_asset_type TEXT,
@@ -214,6 +224,17 @@ def ensure_possessions_tables(cur) -> None:
             nwr_geometry JSONB NOT NULL DEFAULT '{}'::jsonb,
             created_at TIMESTAMPTZ DEFAULT NOW()
         )
+        """
+    )
+    cur.execute(
+        """
+        ALTER TABLE possession_worksites
+            ADD COLUMN IF NOT EXISTS elr TEXT,
+            ADD COLUMN IF NOT EXISTS nature_of_work TEXT,
+            ADD COLUMN IF NOT EXISTS color TEXT NOT NULL DEFAULT '#06b6d4',
+            ADD COLUMN IF NOT EXISTS render_style JSONB NOT NULL DEFAULT '{}'::jsonb,
+            ADD COLUMN IF NOT EXISTS all_lines BOOLEAN NOT NULL DEFAULT TRUE,
+            ADD COLUMN IF NOT EXISTS selected_lines JSONB NOT NULL DEFAULT '[]'::jsonb
         """
     )
     cur.execute(

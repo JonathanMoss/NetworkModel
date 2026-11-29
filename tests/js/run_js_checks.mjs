@@ -399,4 +399,22 @@ assert.equal(rolesAfterAdd[0].side, "from");
 assert.equal(stgCtx.toggleStagedLimitOnLine(testLines, 0, "from", normSig), false);
 assert.equal(stgCtx.getStagedAssetAssignments(testLines, normSig).length, 0);
 
-console.log("✔ JS pure-helper unit tests passed (9 modules: route-speed-profile, data-loader, geo-projection, persistence, signalling-envelope, render-possessions, possessions-track-pick, possessions-won, possessions-staging).");
+// 11. Unit test possessions-worksite.js (Miles/Chains <-> Metres & adjacent line validation)
+const wsCtx = vm.createContext({
+  window: {},
+  STATE: { possessions: [] },
+  document: { getElementById: () => null, querySelectorAll: () => [] },
+  console,
+});
+vm.runInContext(fs.readFileSync(path.join(JS_DIR, "possessions-worksite.js"), "utf8"), wsCtx);
+
+const m133_40 = wsCtx.milesChainsToMeters(133, 40);
+assert.equal(m133_40, 214847);
+assert.deepEqual({ ...wsCtx.metersToMilesChainsParts(m133_40) }, { miles: 133, chains: 40 });
+assert.equal(wsCtx.formatMilesChainsLabel(m133_40), "133m 40ch");
+assert.equal(wsCtx.milesChainsToMeters(10, 80), null); // chains must be 0..79
+assert.equal(wsCtx.areSpatialRanksAdjacent([1, 2, 3]), true);
+assert.equal(wsCtx.areSpatialRanksAdjacent([0, 2]), false);
+assert.equal(wsCtx.areSpatialRanksAdjacent([2]), true);
+
+console.log("✔ JS pure-helper unit tests passed (10 modules: route-speed-profile, data-loader, geo-projection, persistence, signalling-envelope, render-possessions, possessions-track-pick, possessions-won, possessions-staging, possessions-worksite).");

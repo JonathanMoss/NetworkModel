@@ -12,10 +12,15 @@ from ingest_nwr import decode_track_id
 from possession_isolated import friendly_track_label
 from possession_routing import detect_isolated_possession_tracks, find_tps_segment_at_point
 from possessions import (
+    compute_possession_elr_ranges,
+    compute_possession_line_elr_ranges,
     extract_won_station_codes,
     format_possession_won_text,
+    get_possession_ordered_lines,
     resolve_possession_geometries,
     resolve_worksite_geometries,
+    validate_adjacent_worksite_lines,
+    validate_worksite_within_possession_limits,
 )
 from routers.asset_handlers.geo import get_asset_geo_point
 
@@ -129,11 +134,23 @@ class WonPreviewPayload(BaseModel):
     save: bool = False
 
 
+class ConfirmLimitsPayload(BaseModel):
+    """Toggle confirmation lock on a possession's blocking points."""
+
+    confirmed: bool = True
+
+
 class WorksitePayload(BaseModel):
-    """Request body for adding an inner Engineering Supervisor (ES) worksite."""
+    """Request body for adding or updating an inner Engineering Supervisor (ES) worksite."""
 
     title: str = Field(..., min_length=1, max_length=200)
     es_name: Optional[str] = None
+    elr: Optional[str] = None
+    nature_of_work: Optional[str] = None
+    color: str = "#06b6d4"
+    render_style: dict[str, Any] = Field(default_factory=dict)
+    all_lines: bool = True
+    selected_lines: list[str] = Field(default_factory=list)
     wmb_start_label: Optional[str] = None
     wmb_end_label: Optional[str] = None
     start_asset_type: Optional[str] = None
@@ -477,6 +494,12 @@ def _build_won_export_response(
             if sr.get("abbrev") and sr.get("longname"):
                 station_names[sr["abbrev"]] = str(sr["longname"]).strip().title()
 
+    cur.execute(
+        "SELECT * FROM possession_worksites WHERE possession_id = %s ORDER BY id ASC",
+        (possession_id,),
+    )
+    poss["worksites"] = [_serialize_row(ws) for ws in (cur.fetchall() or [])]
+
     effective_cfg = won_config if won_config is not None else (poss.get("render_style") or {}).get("won_config")
     text = format_possession_won_text(
         poss,
@@ -549,9 +572,58 @@ def api_delete_possession(possession_id: int) -> dict[str, Any]:
     return {"deleted": True, "id": possession_id}
 
 
+@router.patch("/api/possessions/{possession_id}/confirm-limits")
+def api_confirm_possession_limits(
+    possession_id: int,
+    body: ConfirmLimitsPayload,
+) -> dict[str, Any]:
+    """Confirm (lock) or unlock a possession's blocking points so worksites can be added."""
+    with get_conn() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            ensure_possessions_tables(cur)
+            cur.execute(
+                """
+                UPDATE engineers_possessions
+                SET limits_confirmed = %s, updated_at = NOW()
+                WHERE id = %s
+                RETURNING *
+                """,
+                (bool(body.confirmed), possession_id),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Possession not found")
+            updated = _serialize_row(row)
+            conn.commit()
+    return updated
+
+
+@router.get("/api/possessions/{possession_id}/elr-ranges")
+def api_get_possession_elr_ranges(possession_id: int) -> dict[str, Any]:
+    """Return covered ELR mileage ranges and spatially ordered line titles for a possession."""
+    with get_conn() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            ensure_possessions_tables(cur)
+            cur.execute("SELECT * FROM engineers_possessions WHERE id = %s", (possession_id,))
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Possession not found")
+            poss = _serialize_row(row)
+            elr_ranges = compute_possession_elr_ranges(cur, poss)
+            line_elr_ranges = compute_possession_line_elr_ranges(cur, poss)
+            ordered_lines = get_possession_ordered_lines(poss)
+    return {
+        "possession_id": possession_id,
+        "limits_confirmed": bool(poss.get("limits_confirmed")),
+        "elr_ranges": elr_ranges,
+        "line_elr_ranges": line_elr_ranges,
+        "ordered_lines": ordered_lines,
+    }
+
+
 @router.post("/api/possessions/{possession_id}/worksites")
 def api_create_worksite(possession_id: int, body: WorksitePayload) -> dict[str, Any]:
-    """Add an inner Engineering Supervisor (ES) worksite to an existing possession."""
+    """Add an inner Engineering Supervisor (ES) worksite to a confirmed possession."""
     data = body.model_dump()
     with get_conn() as conn:
         with conn.cursor(row_factory=dict_row) as cur:
@@ -563,32 +635,145 @@ def api_create_worksite(possession_id: int, body: WorksitePayload) -> dict[str, 
             parent = cur.fetchone()
             if not parent:
                 raise HTTPException(status_code=404, detail="Possession not found")
+            if not parent.get("limits_confirmed"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Confirm possession blocking points before adding worksites.",
+                )
+            if not data.get("all_lines", True):
+                ok, err_msg = validate_adjacent_worksite_lines(parent, data.get("selected_lines") or [])
+                if not ok:
+                    raise HTTPException(status_code=400, detail=err_msg)
+            in_bounds, bound_errs = validate_worksite_within_possession_limits(
+                cur,
+                parent,
+                data.get("elr"),
+                data.get("start_meters"),
+                data.get("end_meters"),
+                all_lines=bool(data.get("all_lines", True)),
+                selected_lines=data.get("selected_lines") or [],
+            )
+            if not in_bounds:
+                raise HTTPException(status_code=400, detail=" ".join(bound_errs))
             tps_geom, nwr_geom = resolve_worksite_geometries(cur, parent, data)
             cur.execute(
                 """
                 INSERT INTO possession_worksites (
-                    possession_id, title, es_name, wmb_start_label, wmb_end_label,
+                    possession_id, title, es_name, elr, nature_of_work,
+                    color, render_style, all_lines, selected_lines,
+                    wmb_start_label, wmb_end_label,
                     start_asset_type, start_asset_id, end_asset_type, end_asset_id,
                     start_meters, end_meters, notes, tps_geometry, nwr_geometry
                 ) VALUES (
                     %s, %s, %s, %s, %s,
+                    %s, %s::jsonb, %s, %s::jsonb,
+                    %s, %s,
                     %s, %s, %s, %s,
                     %s, %s, %s, %s::jsonb, %s::jsonb
                 )
                 RETURNING *
                 """,
                 (
-                    possession_id, data["title"], data["es_name"],
-                    data["wmb_start_label"], data["wmb_end_label"],
-                    data["start_asset_type"], data["start_asset_id"],
-                    data["end_asset_type"], data["end_asset_id"],
-                    data["start_meters"], data["end_meters"], data["notes"],
-                    json.dumps(tps_geom), json.dumps(nwr_geom),
+                    possession_id,
+                    data["title"],
+                    data["es_name"],
+                    (data.get("elr") or "").strip().upper() or None,
+                    data.get("nature_of_work"),
+                    data.get("color") or "#06b6d4",
+                    json.dumps(data.get("render_style") or {}),
+                    bool(data.get("all_lines", True)),
+                    json.dumps(data.get("selected_lines") or []),
+                    data["wmb_start_label"],
+                    data["wmb_end_label"],
+                    data["start_asset_type"],
+                    data["start_asset_id"],
+                    data["end_asset_type"],
+                    data["end_asset_id"],
+                    data["start_meters"],
+                    data["end_meters"],
+                    data["notes"],
+                    json.dumps(tps_geom),
+                    json.dumps(nwr_geom),
                 ),
             )
             created = _serialize_row(cur.fetchone())
             conn.commit()
     return created
+
+
+@router.patch("/api/possessions/{possession_id}/worksites/{worksite_id}")
+def api_update_worksite(
+    possession_id: int,
+    worksite_id: int,
+    body: WorksitePayload,
+) -> dict[str, Any]:
+    """Update an existing inner worksite (mileage, lines, nature of work, or plot styling)."""
+    data = body.model_dump()
+    with get_conn() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            ensure_possessions_tables(cur)
+            cur.execute("SELECT * FROM engineers_possessions WHERE id = %s", (possession_id,))
+            parent = cur.fetchone()
+            if not parent:
+                raise HTTPException(status_code=404, detail="Possession not found")
+            if not data.get("all_lines", True):
+                ok, err_msg = validate_adjacent_worksite_lines(parent, data.get("selected_lines") or [])
+                if not ok:
+                    raise HTTPException(status_code=400, detail=err_msg)
+            in_bounds, bound_errs = validate_worksite_within_possession_limits(
+                cur,
+                parent,
+                data.get("elr"),
+                data.get("start_meters"),
+                data.get("end_meters"),
+                all_lines=bool(data.get("all_lines", True)),
+                selected_lines=data.get("selected_lines") or [],
+            )
+            if not in_bounds:
+                raise HTTPException(status_code=400, detail=" ".join(bound_errs))
+            tps_geom, nwr_geom = resolve_worksite_geometries(cur, parent, data)
+            cur.execute(
+                """
+                UPDATE possession_worksites
+                SET title = %s, es_name = %s, elr = %s, nature_of_work = %s,
+                    color = %s, render_style = %s::jsonb, all_lines = %s, selected_lines = %s::jsonb,
+                    wmb_start_label = %s, wmb_end_label = %s,
+                    start_asset_type = %s, start_asset_id = %s, end_asset_type = %s, end_asset_id = %s,
+                    start_meters = %s, end_meters = %s, notes = %s,
+                    tps_geometry = %s::jsonb, nwr_geometry = %s::jsonb
+                WHERE id = %s AND possession_id = %s
+                RETURNING *
+                """,
+                (
+                    data["title"],
+                    data["es_name"],
+                    (data.get("elr") or "").strip().upper() or None,
+                    data.get("nature_of_work"),
+                    data.get("color") or "#06b6d4",
+                    json.dumps(data.get("render_style") or {}),
+                    bool(data.get("all_lines", True)),
+                    json.dumps(data.get("selected_lines") or []),
+                    data["wmb_start_label"],
+                    data["wmb_end_label"],
+                    data["start_asset_type"],
+                    data["start_asset_id"],
+                    data["end_asset_type"],
+                    data["end_asset_id"],
+                    data["start_meters"],
+                    data["end_meters"],
+                    data["notes"],
+                    json.dumps(tps_geom),
+                    json.dumps(nwr_geom),
+                    worksite_id,
+                    possession_id,
+                ),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Worksite not found")
+            updated = _serialize_row(row)
+            conn.commit()
+    return updated
 
 
 @router.delete("/api/possessions/{possession_id}/worksites/{worksite_id}")

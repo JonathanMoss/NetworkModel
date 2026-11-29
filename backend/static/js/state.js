@@ -139,6 +139,7 @@ const STATE = {
   selectedAsset: null,
   possessions: [],
   visiblePossessionIds: new Set(),
+  hiddenWorksiteIds: new Set(),
   openPossessionStyleIds: new Set(),
   activePossessionId: null,
   possessionPickTarget: null,

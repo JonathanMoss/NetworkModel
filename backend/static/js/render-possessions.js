@@ -192,50 +192,141 @@ function drawPossessionsOverlay(targetCtx, targetView) {
       }
     }
 
-    // 3. Inner Worksites (ES Zones) in Cyan (#06b6d4)
+    // 3. Inner Worksites (ES Zones) rendered ABOVE the track as oriented corridor boxes
     for (const ws of poss.worksites || []) {
+      if (STATE.hiddenWorksiteIds && STATE.hiddenWorksiteIds.has(ws.id)) continue;
       const wsGeom = isNwr ? ws.nwr_geometry : ws.tps_geometry;
       if (!wsGeom) continue;
-      for (const way of wsGeom.ways || []) {
-        const pts = way.coords || [];
-        if (pts.length < 2) continue;
+      const wsCol = ws.color || "#06b6d4";
+      const wsRs = ws.render_style || {};
+      const fillOpacity =
+        typeof wsRs.fill_opacity === "number" && !Number.isNaN(wsRs.fill_opacity)
+          ? Math.max(0.05, Math.min(0.65, wsRs.fill_opacity))
+          : 0.22;
+      const isSolidBorder = wsRs.border_style === "solid";
+
+      const poly = wsGeom.box_polygon;
+      if (Array.isArray(poly) && poly.length >= 3) {
+        targetCtx.save();
         targetCtx.beginPath();
-        const [wx0, wy0] = toScreen(pts[0][0], pts[0][1]);
-        targetCtx.moveTo(wx0, wy0);
-        for (let i = 1; i < pts.length; i++) {
-          const [wxi, wyi] = toScreen(pts[i][0], pts[i][1]);
-          targetCtx.lineTo(wxi, wyi);
+        const [bx0, by0] = toScreen(poly[0][0], poly[0][1]);
+        targetCtx.moveTo(bx0, by0);
+        for (let i = 1; i < poly.length; i++) {
+          const [bxi, byi] = toScreen(poly[i][0], poly[i][1]);
+          targetCtx.lineTo(bxi, byi);
         }
-        targetCtx.strokeStyle = "#06b6d4";
-        targetCtx.lineWidth = isNwr ? (isActive ? 2.4 : 1.8) : isActive ? 4.2 : 3.0;
-        targetCtx.setLineDash(isNwr ? [4, 4] : [5, 5]);
+        targetCtx.closePath();
+
+        // Translucent corridor fill extending outside the selected tracks
+        targetCtx.fillStyle = wsCol;
+        targetCtx.globalAlpha = fillOpacity;
+        targetCtx.fill();
+
+        // Crisp outer worksite boundary box
+        targetCtx.globalAlpha = 0.95;
+        targetCtx.strokeStyle = wsCol;
+        targetCtx.lineWidth = isNwr ? (isActive ? 2.4 : 1.8) : isActive ? 3.0 : 2.2;
+        targetCtx.setLineDash(isSolidBorder ? [] : isNwr ? [6, 4] : [8, 5]);
         targetCtx.stroke();
         targetCtx.setLineDash([]);
+        targetCtx.restore();
+      } else {
+        // Fallback track stroke if polygon unavailable
+        for (const way of wsGeom.ways || []) {
+          const pts = way.coords || [];
+          if (pts.length < 2) continue;
+          targetCtx.beginPath();
+          const [wx0, wy0] = toScreen(pts[0][0], pts[0][1]);
+          targetCtx.moveTo(wx0, wy0);
+          for (let i = 1; i < pts.length; i++) {
+            const [wxi, wyi] = toScreen(pts[i][0], pts[i][1]);
+            targetCtx.lineTo(wxi, wyi);
+          }
+          targetCtx.strokeStyle = wsCol;
+          targetCtx.lineWidth = isNwr ? (isActive ? 2.4 : 1.8) : isActive ? 4.2 : 3.0;
+          targetCtx.setLineDash(isSolidBorder ? [] : [5, 5]);
+          targetCtx.stroke();
+          targetCtx.setLineDash([]);
+        }
       }
 
-      for (const wm of wsGeom.markers || []) {
-        if (wm.x === null || wm.x === undefined || wm.y === null || wm.y === undefined) continue;
-        const [sx, sy] = toScreen(wm.x, wm.y);
-        targetCtx.beginPath();
-        targetCtx.arc(sx, sy, 5.2, 0, Math.PI * 2);
-        targetCtx.fillStyle = "#06b6d4";
-        targetCtx.fill();
-        targetCtx.strokeStyle = "#ffffff";
-        targetCtx.lineWidth = 1.4;
-        targetCtx.stroke();
+      // Perpendicular WMB end-bars spanning across the corridor width at Start & End
+      const wmbBars = wsGeom.wmb_bars;
+      if (Array.isArray(wmbBars) && wmbBars.length) {
+        targetCtx.save();
+        for (const bar of wmbBars) {
+          if (!Array.isArray(bar) || bar.length < 2) continue;
+          const [ax, ay] = toScreen(bar[0][0], bar[0][1]);
+          const [bx, by] = toScreen(bar[1][0], bar[1][1]);
+          // Slight outward overhang for crisp rail-diagram WMB end-bar look
+          const dx = bx - ax;
+          const dy = by - ay;
+          const blen = Math.hypot(dx, dy) || 1;
+          const ext = isNwr ? 3.5 : 5;
+          const ox = (dx / blen) * ext;
+          const oy = (dy / blen) * ext;
 
-        if (isActive && st.labels !== "off" && wm.label) {
-          const lbl = `${ws.title}: ${wm.label}`;
-          targetCtx.font = "600 9.5px Inter, sans-serif";
-          const tw = targetCtx.measureText(lbl).width;
-          targetCtx.fillStyle = "rgba(15, 23, 42, 0.9)";
-          targetCtx.fillRect(sx + 8, sy + 4, tw + 8, 15);
-          targetCtx.strokeStyle = "#06b6d4";
-          targetCtx.lineWidth = 1;
-          targetCtx.strokeRect(sx + 8, sy + 4, tw + 8, 15);
-          targetCtx.fillStyle = "#cffafe";
-          targetCtx.textBaseline = "middle";
-          targetCtx.fillText(lbl, sx + 12, sy + 11.5);
+          // White halo under-stroke for high contrast
+          targetCtx.beginPath();
+          targetCtx.moveTo(ax - ox, ay - oy);
+          targetCtx.lineTo(bx + ox, by + oy);
+          targetCtx.strokeStyle = "#ffffff";
+          targetCtx.lineWidth = isNwr ? 4.8 : 6.0;
+          targetCtx.lineCap = "round";
+          targetCtx.stroke();
+
+          // Coloured WMB bar
+          targetCtx.beginPath();
+          targetCtx.moveTo(ax - ox, ay - oy);
+          targetCtx.lineTo(bx + ox, by + oy);
+          targetCtx.strokeStyle = wsCol;
+          targetCtx.lineWidth = isNwr ? 2.8 : 3.6;
+          targetCtx.lineCap = "round";
+          targetCtx.stroke();
+        }
+        targetCtx.restore();
+      } else {
+        for (const wm of wsGeom.markers || []) {
+          if (wm.x === null || wm.x === undefined || wm.y === null || wm.y === undefined) continue;
+          const [sx, sy] = toScreen(wm.x, wm.y);
+          targetCtx.beginPath();
+          targetCtx.arc(sx, sy, isNwr ? 4.8 : 5.5, 0, Math.PI * 2);
+          targetCtx.fillStyle = wsCol;
+          targetCtx.fill();
+          targetCtx.strokeStyle = "#ffffff";
+          targetCtx.lineWidth = 1.4;
+          targetCtx.stroke();
+        }
+      }
+
+      // Floating Worksite Title + Nature of Work badge anchored above box center
+      const center = wsGeom.box_center;
+      const showWsBadge = st.labels !== "off" && (isActive || (isNwr ? cam.zoom >= 0.03 : cam.zoom >= 0.3));
+      if (showWsBadge && Array.isArray(center) && center.length >= 2) {
+        const [cx, cy] = toScreen(center[0], center[1]);
+        const line1 = `🔧 ${ws.title}${ws.elr ? ` (${ws.elr})` : ""}`;
+        const line2 = ws.nature_of_work ? ws.nature_of_work : "";
+        targetCtx.font = "700 10px Inter, sans-serif";
+        const tw1 = targetCtx.measureText(line1).width;
+        targetCtx.font = "500 9px Inter, sans-serif";
+        const tw2 = line2 ? targetCtx.measureText(line2).width : 0;
+        const bw = Math.max(tw1, tw2) + 12;
+        const bh = line2 ? 28 : 17;
+        const rx = cx - bw / 2;
+        const ry = cy - bh - 10;
+        targetCtx.fillStyle = "rgba(15, 23, 42, 0.92)";
+        targetCtx.fillRect(rx, ry, bw, bh);
+        targetCtx.strokeStyle = wsCol;
+        targetCtx.lineWidth = 1.4;
+        targetCtx.strokeRect(rx, ry, bw, bh);
+        targetCtx.fillStyle = "#f8fafc";
+        targetCtx.font = "700 10px Inter, sans-serif";
+        targetCtx.textBaseline = "middle";
+        targetCtx.fillText(line1, rx + 6, ry + (line2 ? 9 : 8.5));
+        if (line2) {
+          targetCtx.fillStyle = "#cbd5e1";
+          targetCtx.font = "500 9px Inter, sans-serif";
+          targetCtx.fillText(line2, rx + 6, ry + 20);
         }
       }
     }

@@ -117,10 +117,12 @@
       </div>
     </form>
 
-    <!-- Add Inner Worksite (ES Zone) Form -->
-    <form id="poss-ws-form" class="poss-form hidden">
+    <!-- Add / Edit Inner Worksite (ES Zone) Form -->
+    <form id="poss-ws-form" class="poss-form hidden" novalidate>
       <input type="hidden" id="poss-ws-parent-id" value="" />
-      <div class="poss-form-title">Add Inner Worksite (ES Zone)</div>
+      <input type="hidden" id="poss-ws-edit-id" value="" />
+      <div class="poss-form-title" id="poss-ws-form-title">Add Inner Worksite (ES Zone)</div>
+      <div id="poss-ws-error" class="poss-ws-error hidden"></div>
       <div class="poss-grid-2">
         <label>
           <span>Worksite Title *</span>
@@ -131,32 +133,64 @@
           <input type="text" id="poss-ws-es" placeholder="Engineering Supervisor" />
         </label>
       </div>
+      <label>
+        <span>Nature of Work</span>
+        <input type="text" id="poss-ws-nature" placeholder="e.g. Plain Line Tamping, S&amp;C Renewal, OLE Registration" />
+      </label>
+      <label>
+        <span>ELR (within Possession Limits) *</span>
+        <select id="poss-ws-elr" required></select>
+      </label>
+      <div id="poss-ws-elr-hint" class="poss-ws-hint"></div>
       <div class="poss-grid-2">
-        <div class="poss-ws-pick">
-          <input type="text" id="poss-ws-start-label" placeholder="WMB Start" />
-          <button type="button" class="btn btn-xs btn-accent" onclick="startPossessionMapPick('ws_start')">🎯</button>
-          <input type="hidden" id="poss-ws-start-type" value="" />
-          <input type="hidden" id="poss-ws-start-id" value="" />
+        <div class="poss-ws-mc-group">
+          <span>From Mileage (Mi / Ch) *</span>
+          <div class="poss-ws-mc-inputs">
+            <input type="number" id="poss-ws-from-miles" min="0" step="1" required placeholder="Mi" />
+            <span class="poss-ws-mc-sep">m</span>
+            <input type="number" id="poss-ws-from-chains" min="0" max="79.9" step="any" required placeholder="Ch" />
+            <span class="poss-ws-mc-sep">ch</span>
+          </div>
         </div>
-        <div class="poss-ws-pick">
-          <input type="text" id="poss-ws-end-label" placeholder="WMB End" />
-          <button type="button" class="btn btn-xs btn-accent" onclick="startPossessionMapPick('ws_end')">🎯</button>
-          <input type="hidden" id="poss-ws-end-type" value="" />
-          <input type="hidden" id="poss-ws-end-id" value="" />
+        <div class="poss-ws-mc-group">
+          <span>To Mileage (Mi / Ch) *</span>
+          <div class="poss-ws-mc-inputs">
+            <input type="number" id="poss-ws-to-miles" min="0" step="1" required placeholder="Mi" />
+            <span class="poss-ws-mc-sep">m</span>
+            <input type="number" id="poss-ws-to-chains" min="0" max="79.9" step="any" required placeholder="Ch" />
+            <span class="poss-ws-mc-sep">ch</span>
+          </div>
         </div>
       </div>
-      <div class="poss-grid-2">
+      <div class="poss-ws-lines-section">
+        <label class="poss-ws-all-chk">
+          <input type="checkbox" id="poss-ws-all-lines" checked />
+          <span>Include All Possession Lines (Default)</span>
+        </label>
+        <div id="poss-ws-lines-box" class="poss-ws-lines-box hidden">
+          <div class="poss-ws-hint">Select adjacent lines only (ordered by track position):</div>
+          <div id="poss-ws-lines-list" class="poss-ws-lines-list"></div>
+        </div>
+      </div>
+      <div class="poss-ws-style-row">
         <label>
-          <span>Or Start Metres</span>
-          <input type="number" id="poss-ws-start-m" placeholder="Optional" />
+          <span>WS Colour</span>
+          <input type="color" id="poss-ws-color" value="#06b6d4" />
         </label>
         <label>
-          <span>Or End Metres</span>
-          <input type="number" id="poss-ws-end-m" placeholder="Optional" />
+          <span>Border</span>
+          <select id="poss-ws-border-style">
+            <option value="dashed">Dashed</option>
+            <option value="solid">Solid</option>
+          </select>
+        </label>
+        <label>
+          <span>Fill (<span id="poss-ws-fill-opacity-val">22%</span>)</span>
+          <input type="range" id="poss-ws-fill-opacity" min="8" max="55" step="2" value="22" />
         </label>
       </div>
       <div class="poss-form-actions">
-        <button type="submit" class="btn btn-sm btn-primary">Add Worksite</button>
+        <button type="submit" id="poss-ws-submit-btn" class="btn btn-sm btn-primary">Add Worksite</button>
         <button type="button" id="btn-cancel-ws-form" class="btn btn-sm btn-secondary">Cancel</button>
       </div>
     </form>
