@@ -14,7 +14,7 @@ import re
 import textwrap
 from typing import Any, Optional
 
-from config import decode_code, get_saved_track_override
+from config import decode_code, get_saved_track_override, load_lookup_cache
 from geometry import meters_to_miles_chains, slice_polyline
 from possession_routing import (
     find_nwr_internal_crossovers,
@@ -492,13 +492,612 @@ def resolve_possession_geometries(
     return tps_geom, nwr_geom
 
 
+def get_possession_ordered_lines(possession: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return possession lines ordered spatially by median TPS Y coordinate (for adjacency)."""
+    raw_lines = possession.get("lines") or []
+    if not isinstance(raw_lines, list) or not raw_lines:
+        name = (possession.get("lines_blocked") or "Line 1").strip() or "Line 1"
+        return [{"index": 0, "line_name": name, "spatial_order": 0}]
+
+    tps_ways = (possession.get("tps_geometry") or {}).get("ways") or []
+    ys_by_name: dict[str, list[float]] = {}
+    for w in tps_ways:
+        lname = (w.get("line_name") or "").strip()
+        if not lname:
+            continue
+        for pt in w.get("coords") or []:
+            if len(pt) >= 2:
+                ys_by_name.setdefault(lname, []).append(float(pt[1]))
+
+    entries: list[tuple[float, int, str]] = []
+    seen_names: set[str] = set()
+    for idx, ln in enumerate(raw_lines):
+        name = (ln.get("line_name") or "").strip() or f"Line {idx + 1}"
+        if name in seen_names:
+            continue
+        seen_names.add(name)
+        ys = sorted(ys_by_name.get(name, []))
+        med_y = ys[len(ys) // 2] if ys else float(idx) * 1000.0
+        entries.append((med_y, idx, name))
+
+    entries.sort(key=lambda t: (t[0], t[1]))
+    return [
+        {"index": orig_idx, "line_name": name, "spatial_order": rank}
+        for rank, (_y, orig_idx, name) in enumerate(entries)
+    ]
+
+
+def validate_adjacent_worksite_lines(
+    possession: dict[str, Any],
+    selected_lines: list[str],
+) -> tuple[bool, str]:
+    """Validate that user-selected worksite lines are spatially adjacent to each other."""
+    ordered = get_possession_ordered_lines(possession)
+    rank_by_name = {item["line_name"]: item["spatial_order"] for item in ordered}
+    cleaned = [str(s).strip() for s in (selected_lines or []) if str(s).strip()]
+    if not cleaned:
+        return False, "Select at least one line (or keep 'All Lines' ticked)."
+    ranks: list[int] = []
+    for name in cleaned:
+        if name not in rank_by_name:
+            return False, f"Unknown possession line: '{name}'."
+        ranks.append(rank_by_name[name])
+    unique_ranks = sorted(set(ranks))
+    if len(unique_ranks) >= 2 and (unique_ranks[-1] - unique_ranks[0] + 1 != len(unique_ranks)):
+        return False, "Selected worksite lines must be adjacent to each other."
+    return True, ""
+
+
+def _clipped_way_mileage_range(
+    way: dict[str, Any],
+    row: dict[str, Any],
+) -> Optional[tuple[str, float, float]]:
+    """Return ``(elr, lo_m, hi_m)`` for a single NWR way proportionally clipped to its centreline."""
+    elr = (row.get("elr") or way.get("elr") or "").strip().upper()
+    sm, em = row.get("start_meters"), row.get("end_meters")
+    if not elr or sm is None or em is None:
+        return None
+    sm_f, em_f = float(sm), float(em)
+    lo_m, hi_m = min(sm_f, em_f), max(sm_f, em_f)
+    full_cs = row.get("coords") or []
+    w_cs = way.get("coords") or []
+    if len(full_cs) >= 2 and len(w_cs) >= 2:
+        f_span = math.hypot(
+            float(full_cs[-1][0]) - float(full_cs[0][0]),
+            float(full_cs[-1][1]) - float(full_cs[0][1]),
+        )
+        if f_span > 1.0:
+            f0x, f0y = float(full_cs[0][0]), float(full_cs[0][1])
+            ux = (float(full_cs[-1][0]) - f0x) / f_span
+            uy = (float(full_cs[-1][1]) - f0y) / f_span
+            t0 = max(0.0, min(1.0, ((float(w_cs[0][0]) - f0x) * ux + (float(w_cs[0][1]) - f0y) * uy) / f_span))
+            t1 = max(0.0, min(1.0, ((float(w_cs[-1][0]) - f0x) * ux + (float(w_cs[-1][1]) - f0y) * uy) / f_span))
+            m0 = sm_f + (em_f - sm_f) * t0
+            m1 = sm_f + (em_f - sm_f) * t1
+            lo_m, hi_m = min(m0, m1), max(m0, m1)
+    return elr, lo_m, hi_m
+
+
+def compute_possession_line_elr_ranges(
+    cur: Any,
+    possession: dict[str, Any],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Compute covered ``{line_name: {elr: {min_meters, max_meters, min_mc, max_mc}}}`` per line."""
+    nwr_ways = (possession.get("nwr_geometry") or {}).get("ways") or []
+    fids = sorted({int(w["fid"]) for w in nwr_ways if w.get("fid") is not None})
+    per_line: dict[str, dict[str, list[float]]] = {}
+
+    if fids:
+        cur.execute(
+            """
+            SELECT fid, elr, start_meters, end_meters, coords
+            FROM nwr_track_centrelines
+            WHERE fid = ANY(%s)
+            """,
+            (fids,),
+        )
+        by_fid = {int(r["fid"]): r for r in cur.fetchall()}
+        for w in nwr_ways:
+            fid = w.get("fid")
+            lname = (w.get("line_name") or "").strip()
+            if not lname or fid is None or int(fid) not in by_fid:
+                continue
+            clipped = _clipped_way_mileage_range(w, by_fid[int(fid)])
+            if not clipped:
+                continue
+            elr, lo_m, hi_m = clipped
+            elr_map = per_line.setdefault(lname, {})
+            if elr not in elr_map:
+                elr_map[elr] = [lo_m, hi_m]
+            else:
+                elr_map[elr][0] = min(elr_map[elr][0], lo_m)
+                elr_map[elr][1] = max(elr_map[elr][1], hi_m)
+
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for lname, elr_map in per_line.items():
+        out[lname] = {}
+        for elr, (lo_f, hi_f) in sorted(elr_map.items()):
+            lo_i, hi_i = int(round(lo_f)), int(round(hi_f))
+            out[lname][elr] = {
+                "min_meters": lo_i,
+                "max_meters": hi_i,
+                "min_mc": meters_to_miles_chains(lo_i) or f"{lo_i}m",
+                "max_mc": meters_to_miles_chains(hi_i) or f"{hi_i}m",
+            }
+    return out
+
+
+def validate_worksite_within_possession_limits(
+    cur: Any,
+    possession: dict[str, Any],
+    elr: Optional[str],
+    start_m: Optional[int],
+    end_m: Optional[int],
+    all_lines: bool = True,
+    selected_lines: Optional[list[str]] = None,
+    tol_m: int = 25,
+) -> tuple[bool, list[str]]:
+    """Validate that a worksite's ELR & mileage stay inside the possession on every included line."""
+    ws_elr = (elr or "").strip().upper()
+    if not ws_elr or start_m is None or end_m is None:
+        return True, []
+
+    ws_lo, ws_hi = min(int(start_m), int(end_m)), max(int(start_m), int(end_m))
+    line_ranges = compute_possession_line_elr_ranges(cur, possession)
+    if not line_ranges:
+        # Fallback to overall ELR range if per-line NWR ways are unavailable
+        overall = compute_possession_elr_ranges(cur, possession)
+        match = next((r for r in overall if r["elr"] == ws_elr), None)
+        if not match:
+            return True, []
+        if ws_lo < match["min_meters"] - tol_m or ws_hi > match["max_meters"] + tol_m:
+            return False, [
+                f"Worksite ({ws_elr} {meters_to_miles_chains(ws_lo)} – {meters_to_miles_chains(ws_hi)}) "
+                f"strays outside possession limits ({match['min_mc']} – {match['max_mc']})."
+            ]
+        return True, []
+
+    if all_lines or not selected_lines:
+        target_lines = [item["line_name"] for item in get_possession_ordered_lines(possession) if item["line_name"] in line_ranges]
+        if not target_lines:
+            target_lines = list(line_ranges.keys())
+    else:
+        target_lines = [str(s).strip() for s in selected_lines if str(s).strip()]
+
+    violations: list[str] = []
+    for lname in target_lines:
+        elr_map = line_ranges.get(lname) or {}
+        if ws_elr not in elr_map:
+            violations.append(f"{lname}: does not cover ELR {ws_elr} within this possession.")
+            continue
+        rng = elr_map[ws_elr]
+        if ws_lo < rng["min_meters"] - tol_m or ws_hi > rng["max_meters"] + tol_m:
+            violations.append(
+                f"{lname}: worksite strays outside possession limits on {ws_elr} "
+                f"(allowed {rng['min_mc']} – {rng['max_mc']})."
+            )
+
+    return len(violations) == 0, violations
+
+
+def compute_possession_elr_ranges(cur: Any, possession: dict[str, Any]) -> list[dict[str, Any]]:
+    """Compute covered ELRs and min/max mileages (metres & miles/chains) within a possession."""
+    nwr_ways = (possession.get("nwr_geometry") or {}).get("ways") or []
+    fids = sorted({int(w["fid"]) for w in nwr_ways if w.get("fid") is not None})
+    ranges: dict[str, list[float]] = {}
+
+    if fids:
+        cur.execute(
+            """
+            SELECT fid, elr, start_meters, end_meters, coords
+            FROM nwr_track_centrelines
+            WHERE fid = ANY(%s)
+            """,
+            (fids,),
+        )
+        by_fid = {int(r["fid"]): r for r in cur.fetchall()}
+        for w in nwr_ways:
+            fid = w.get("fid")
+            if fid is None or int(fid) not in by_fid:
+                continue
+            clipped = _clipped_way_mileage_range(w, by_fid[int(fid)])
+            if not clipped:
+                continue
+            elr, lo_m, hi_m = clipped
+            if elr not in ranges:
+                ranges[elr] = [lo_m, hi_m]
+            else:
+                ranges[elr][0] = min(ranges[elr][0], lo_m)
+                ranges[elr][1] = max(ranges[elr][1], hi_m)
+
+    if not ranges and possession.get("elr") and possession.get("start_meters") is not None and possession.get("end_meters") is not None:
+        elr = str(possession["elr"]).strip().upper()
+        lo_m = float(min(int(possession["start_meters"]), int(possession["end_meters"])))
+        hi_m = float(max(int(possession["start_meters"]), int(possession["end_meters"])))
+        ranges[elr] = [lo_m, hi_m]
+
+    result: list[dict[str, Any]] = []
+    for elr in sorted(ranges):
+        lo_i = int(round(ranges[elr][0]))
+        hi_i = int(round(ranges[elr][1]))
+        result.append(
+            {
+                "elr": elr,
+                "min_meters": lo_i,
+                "max_meters": hi_i,
+                "min_mc": meters_to_miles_chains(lo_i) or f"{lo_i}m",
+                "max_mc": meters_to_miles_chains(hi_i) or f"{hi_i}m",
+            }
+        )
+    return result
+
+
+def _resample_polyline(coords: list[list[float]], num_samples: int) -> list[tuple[float, float]]:
+    """Resample a polyline uniformly into ``num_samples`` ``(x, y)`` stations."""
+    pts = [(float(p[0]), float(p[1])) for p in coords if len(p) >= 2]
+    if len(pts) < 2:
+        return pts
+    cum = [0.0]
+    for i in range(1, len(pts)):
+        cum.append(cum[-1] + math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]))
+    total = cum[-1]
+    if total <= 1e-6:
+        return [pts[0], pts[-1]]
+    out: list[tuple[float, float]] = []
+    seg_idx = 0
+    for k in range(num_samples):
+        target = total * (k / max(1, num_samples - 1))
+        while seg_idx < len(cum) - 2 and cum[seg_idx + 1] < target:
+            seg_idx += 1
+        d0, d1 = cum[seg_idx], cum[seg_idx + 1]
+        t = (target - d0) / (d1 - d0) if d1 > d0 else 0.0
+        x = pts[seg_idx][0] + t * (pts[seg_idx + 1][0] - pts[seg_idx][0])
+        y = pts[seg_idx][1] + t * (pts[seg_idx + 1][1] - pts[seg_idx][1])
+        out.append((x, y))
+    return out
+
+
+def _stitch_single_track_spine(ways: list[dict[str, Any]]) -> list[list[float]]:
+    """Build a single continuous, forward-only spine polyline (never U-turning onto a parallel track)."""
+    # Group non-crossover ways by track_id (or line_name for TPS) so we never jump across parallel tracks
+    groups: dict[str, list[list[list[float]]]] = {}
+    for w in ways:
+        cs = w.get("coords") or []
+        if len(cs) < 2:
+            continue
+        tid = str(w.get("track_id") or "")
+        if len(tid) == 4 and tid[1] == "7":
+            continue
+        gkey = tid or str(w.get("line_name") or "default")
+        groups.setdefault(gkey, []).append([[float(p[0]), float(p[1])] for p in cs if len(p) >= 2])
+
+    if not groups:
+        fallback = [[[float(p[0]), float(p[1])] for p in (w.get("coords") or []) if len(p) >= 2] for w in ways]
+        fallback = [c for c in fallback if len(c) >= 2]
+        if not fallback:
+            return []
+        groups = {"fallback": fallback}
+
+    def _plen(cs: list[list[float]]) -> float:
+        return sum(math.hypot(cs[i][0] - cs[i - 1][0], cs[i][1] - cs[i - 1][1]) for i in range(1, len(cs)))
+
+    def _unit_vec(p0: list[float], p1: list[float]) -> tuple[float, float]:
+        dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+        n = math.hypot(dx, dy) or 1.0
+        return dx / n, dy / n
+
+    best_spine: list[list[float]] = []
+    best_len = -1.0
+
+    for segs in groups.values():
+        ordered = sorted(segs, key=_plen, reverse=True)
+        spine = [list(p) for p in ordered[0]]
+        used = {0}
+        tol = 3.0
+        changed = True
+        while changed:
+            changed = False
+            for idx, cs in enumerate(ordered):
+                if idx in used or len(cs) < 2:
+                    continue
+                s0, s1 = spine[0], spine[-1]
+                c0, c1 = cs[0], cs[-1]
+                end_dir = _unit_vec(spine[-2], s1)
+                start_dir = _unit_vec(spine[1], s0)
+
+                if math.hypot(c0[0] - s1[0], c0[1] - s1[1]) <= tol:
+                    cd = _unit_vec(c0, cs[1])
+                    if end_dir[0] * cd[0] + end_dir[1] * cd[1] >= 0.4:
+                        spine.extend(cs[1:])
+                        used.add(idx)
+                        changed = True
+                elif math.hypot(c1[0] - s1[0], c1[1] - s1[1]) <= tol:
+                    rev = list(reversed(cs))
+                    cd = _unit_vec(rev[0], rev[1])
+                    if end_dir[0] * cd[0] + end_dir[1] * cd[1] >= 0.4:
+                        spine.extend(rev[1:])
+                        used.add(idx)
+                        changed = True
+                elif math.hypot(c1[0] - s0[0], c1[1] - s0[1]) <= tol:
+                    cd = _unit_vec(c1, cs[-2])
+                    if start_dir[0] * cd[0] + start_dir[1] * cd[1] >= 0.4:
+                        spine = cs[:-1] + spine
+                        used.add(idx)
+                        changed = True
+                elif math.hypot(c0[0] - s0[0], c0[1] - s0[1]) <= tol:
+                    rev = list(reversed(cs))
+                    cd = _unit_vec(rev[-1], rev[-2])
+                    if start_dir[0] * cd[0] + start_dir[1] * cd[1] >= 0.4:
+                        spine = rev[:-1] + spine
+                        used.add(idx)
+                        changed = True
+        slen = _plen(spine)
+        if slen > best_len:
+            best_len = slen
+            best_spine = spine
+
+    return best_spine
+
+
+def _compute_track_following_corridor(
+    ways: list[dict[str, Any]],
+    pad_perp: float,
+) -> Optional[dict[str, Any]]:
+    """Build a uniform-width curved corridor ribbon & WMB end-bars following the selected tracks."""
+    spine_raw = _stitch_single_track_spine(ways)
+    if len(spine_raw) < 2:
+        return None
+
+    spine_len = sum(
+        math.hypot(spine_raw[i][0] - spine_raw[i - 1][0], spine_raw[i][1] - spine_raw[i - 1][1])
+        for i in range(1, len(spine_raw))
+    )
+    if spine_len <= 1e-6:
+        return None
+
+    n_samples = max(16, min(120, int(spine_len / 40.0) + 4))
+    stations = _resample_polyline(spine_raw, n_samples)
+    if len(stations) < 2:
+        return None
+
+    # Sample cross-track signed offsets from all non-crossover ways to find uniform left/right corridor span
+    other_pts: list[tuple[float, float]] = []
+    for w in ways:
+        tid = str(w.get("track_id") or "")
+        if len(tid) == 4 and tid[1] == "7":
+            continue
+        cs = w.get("coords") or []
+        if len(cs) >= 2:
+            other_pts.extend(_resample_polyline(cs, max(4, min(60, len(cs)))))
+
+    step = spine_len / max(1, len(stations) - 1)
+    win_along = max(step * 1.5, 15.0)
+    normals: list[tuple[float, float]] = []
+    per_station_lo: list[float] = []
+    per_station_hi: list[float] = []
+
+    for i, (sx, sy) in enumerate(stations):
+        p_prev = stations[max(0, i - 1)]
+        p_next = stations[min(len(stations) - 1, i + 1)]
+        tx, ty = p_next[0] - p_prev[0], p_next[1] - p_prev[1]
+        tnorm = math.hypot(tx, ty) or 1.0
+        ux, uy = tx / tnorm, ty / tnorm
+        nx, ny = -uy, ux
+        normals.append((nx, ny))
+
+        lo_v, hi_v = 0.0, 0.0
+        for px, py in other_pts:
+            dx, dy = px - sx, py - sy
+            if abs(dx * ux + dy * uy) <= win_along:
+                perp = dx * nx + dy * ny
+                if abs(perp) <= 120.0:
+                    lo_v = min(lo_v, perp)
+                    hi_v = max(hi_v, perp)
+        per_station_lo.append(lo_v)
+        per_station_hi.append(hi_v)
+
+    # Use robust 85th-percentile cross-track bounds so the outer corridor border stays completely
+    # uniform and parallel to the track curves without wobbling at switches or sparse vertices.
+    sorted_lo = sorted(per_station_lo)
+    sorted_hi = sorted(per_station_hi)
+    q_lo = sorted_lo[max(0, int(len(sorted_lo) * 0.15))] - pad_perp
+    q_hi = sorted_hi[min(len(sorted_hi) - 1, int(len(sorted_hi) * 0.85))] + pad_perp
+
+    left_edge: list[list[float]] = []
+    right_edge: list[list[float]] = []
+    for (sx, sy), (nx, ny) in zip(stations, normals):
+        left_edge.append([round(sx + q_lo * nx, 2), round(sy + q_lo * ny, 2)])
+        right_edge.append([round(sx + q_hi * nx, 2), round(sy + q_hi * ny, 2)])
+
+    polygon = left_edge + list(reversed(right_edge))
+    mid = len(stations) // 2
+    center = [
+        round((left_edge[mid][0] + right_edge[mid][0]) / 2.0, 2),
+        round((left_edge[mid][1] + right_edge[mid][1]) / 2.0, 2),
+    ]
+    wmb_bars = [
+        [left_edge[0], right_edge[0]],
+        [left_edge[-1], right_edge[-1]],
+    ]
+    return {"polygon": polygon, "center": center, "wmb_bars": wmb_bars}
+
+
+def _clip_parent_tps_ways_by_mileage(
+    cur: Any,
+    parent_possession: dict[str, Any],
+    ws_elr: Optional[str],
+    start_m: Optional[int],
+    end_m: Optional[int],
+    selected_line_set: Optional[set[str]],
+) -> list[dict[str, Any]]:
+    """Clip the parent possession's routed TPS ways to exact ``(ws_elr, start_m..end_m)`` node mileages."""
+    p_ways = (parent_possession.get("tps_geometry") or {}).get("ways") or []
+    chosen_ways: list[dict[str, Any]] = []
+    for pw in p_ways:
+        if pw.get("is_crossover"):
+            continue
+        lname = (pw.get("line_name") or "").strip()
+        if selected_line_set is not None and lname not in selected_line_set:
+            continue
+        if len(pw.get("coords") or []) >= 2:
+            chosen_ways.append(pw)
+    if not chosen_ways or start_m is None or end_m is None or not ws_elr:
+        return chosen_ways
+
+    elr_u = ws_elr.strip().upper()
+    w_lo, w_hi = float(min(int(start_m), int(end_m))), float(max(int(start_m), int(end_m)))
+
+    # Look up exact TPS node mileages on ws_elr in the parent possession's bounding box
+    km_cache = load_lookup_cache().get("kmregionmasterdesc", {})
+    reg_ids = [
+        int(cid)
+        for cid, entry in km_cache.items()
+        if elr_u in (entry.get("display") or "").upper() and cid.isdigit()
+    ]
+    if not reg_ids:
+        return chosen_ways
+
+    xs = [float(p[0]) for w in chosen_ways for p in (w.get("coords") or []) if len(p) >= 2]
+    ys = [float(p[1]) for w in chosen_ways for p in (w.get("coords") or []) if len(p) >= 2]
+    if not xs or not ys:
+        return chosen_ways
+
+    cur.execute(
+        """
+        SELECT netx, nety, km_value
+        FROM nodes
+        WHERE km_region_id = ANY(%s)
+          AND km_value IS NOT NULL
+          AND netx BETWEEN %s AND %s
+          AND nety BETWEEN %s AND %s
+        """,
+        (reg_ids, min(xs) - 5.0, max(xs) + 5.0, min(ys) - 5.0, max(ys) + 5.0),
+    )
+    node_km: dict[tuple[float, float], float] = {
+        (round(float(r["netx"]), 1), round(float(r["nety"]), 1)): float(r["km_value"])
+        for r in cur.fetchall()
+        if r.get("netx") is not None and r.get("nety") is not None
+    }
+    if not node_km:
+        return chosen_ways
+
+    clipped: list[dict[str, Any]] = []
+    for pw in chosen_ways:
+        cs = pw.get("coords") or []
+        run: list[list[float]] = []
+        for i in range(len(cs) - 1):
+            p0, p1 = [float(cs[i][0]), float(cs[i][1])], [float(cs[i + 1][0]), float(cs[i + 1][1])]
+            k0 = node_km.get((round(p0[0], 1), round(p0[1], 1)))
+            k1 = node_km.get((round(p1[0], 1), round(p1[1], 1)))
+            if k0 is None and k1 is None:
+                if len(run) >= 2:
+                    clipped.append({"coords": run, "line_name": pw.get("line_name")})
+                run = []
+                continue
+            # If one endpoint is on ws_elr and the other is across an ELR boundary, treat the
+            # boundary endpoint as the ELR's boundary mileage if inside [w_lo, w_hi].
+            if k0 is None:
+                if w_lo - 100.0 <= k1 <= w_hi + 100.0:
+                    run = [p1]
+                else:
+                    if len(run) >= 2:
+                        clipped.append({"coords": run, "line_name": pw.get("line_name")})
+                    run = []
+                continue
+            if k1 is None:
+                if w_lo - 100.0 <= k0 <= w_hi + 100.0 and not run:
+                    run = [p0]
+                if len(run) >= 2:
+                    clipped.append({"coords": run, "line_name": pw.get("line_name")})
+                run = []
+                continue
+
+            seg_lo, seg_hi = min(k0, k1), max(k0, k1)
+            if seg_hi < w_lo or seg_lo > w_hi:
+                if len(run) >= 2:
+                    clipped.append({"coords": run, "line_name": pw.get("line_name")})
+                run = []
+                continue
+
+            # Clip segment [p0, p1] precisely to [w_lo, w_hi]
+            if abs(k1 - k0) > 1e-6:
+                t_a = max(0.0, min(1.0, (max(seg_lo, w_lo) - k0) / (k1 - k0)))
+                t_b = max(0.0, min(1.0, (min(seg_hi, w_hi) - k0) / (k1 - k0)))
+                t0, t1 = min(t_a, t_b), max(t_a, t_b)
+                c0 = [p0[0] + t0 * (p1[0] - p0[0]), p0[1] + t0 * (p1[1] - p0[1])]
+                c1 = [p0[0] + t1 * (p1[0] - p0[0]), p0[1] + t1 * (p1[1] - p0[1])]
+            else:
+                c0, c1 = p0, p1
+
+            if not run:
+                run = [c0, c1]
+            else:
+                if math.hypot(c0[0] - run[-1][0], c0[1] - run[-1][1]) > 0.5:
+                    run.append(c0)
+                run.append(c1)
+        if len(run) >= 2:
+            clipped.append({"coords": run, "line_name": pw.get("line_name")})
+
+    return clipped if clipped else chosen_ways
+
+
+def _filter_tps_ways_to_parent_lines(
+    tps_ways: list[dict[str, Any]],
+    parent_possession: dict[str, Any],
+    selected_line_set: Optional[set[str]],
+    tol: float = 10.0,
+) -> list[dict[str, Any]]:
+    """Keep TPS mileage ways that lie on the parent possession's selected lines."""
+    p_ways = (parent_possession.get("tps_geometry") or {}).get("ways") or []
+    ref_pts: list[tuple[float, float]] = []
+    for pw in p_ways:
+        lname = (pw.get("line_name") or "").strip()
+        if selected_line_set is not None and lname not in selected_line_set:
+            continue
+        for pt in pw.get("coords") or []:
+            if len(pt) >= 2:
+                ref_pts.append((float(pt[0]), float(pt[1])))
+    if not ref_pts:
+        return tps_ways
+
+    tol2 = tol * tol
+    kept: list[dict[str, Any]] = []
+    for w in tps_ways:
+        cs = w.get("coords") or []
+        if len(cs) < 2:
+            continue
+        mx = (float(cs[0][0]) + float(cs[-1][0])) / 2.0
+        my = (float(cs[0][1]) + float(cs[-1][1])) / 2.0
+        if any((mx - rx) ** 2 + (my - ry) ** 2 <= tol2 for rx, ry in ref_pts):
+            kept.append(w)
+    return kept if kept else tps_ways
+
+
 def resolve_worksite_geometries(
     cur: Any,
     parent_possession: dict[str, Any],
     ws_payload: dict[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Resolve TPS & NWR geometries for an inner Engineering Supervisor (ES) worksite."""
+    """Resolve TPS & NWR corridor box geometries for an inner Engineering Supervisor (ES) worksite."""
     has_assets = ws_payload.get("start_asset_type") and ws_payload.get("start_asset_id") is not None
+    all_lines = bool(ws_payload.get("all_lines", True))
+    sel_lines = [str(s).strip() for s in (ws_payload.get("selected_lines") or []) if str(s).strip()]
+    sel_set = None if (all_lines or not sel_lines) else set(sel_lines)
+
+    ws_elr = (ws_payload.get("elr") or parent_possession.get("elr") or "").strip().upper() or None
+    # Restrict NWR track_ids to those belonging to the selected possession lines on this ELR
+    parent_nwr_ways = (parent_possession.get("nwr_geometry") or {}).get("ways") or []
+    allowed_tids: list[str] = []
+    for pw in parent_nwr_ways:
+        pw_elr = (pw.get("elr") or "").strip().upper()
+        if ws_elr and pw_elr and pw_elr != ws_elr:
+            continue
+        if sel_set is not None and (pw.get("line_name") or "").strip() not in sel_set:
+            continue
+        tid = pw.get("track_id")
+        if tid and str(tid) not in allowed_tids:
+            allowed_tids.append(str(tid))
+
     sub_payload = {
         "limit_mode": "signal_points" if has_assets else "elr_mileage",
         "start_asset_type": ws_payload.get("start_asset_type"),
@@ -509,15 +1108,38 @@ def resolve_worksite_geometries(
         "end_asset_id": ws_payload.get("end_asset_id"),
         "end_label": ws_payload.get("wmb_end_label") or "WMB End",
         "end_qualifier": "at",
-        "elr": parent_possession.get("elr"),
+        "elr": ws_elr,
         "start_meters": ws_payload.get("start_meters"),
         "end_meters": ws_payload.get("end_meters"),
-        "track_ids": parent_possession.get("track_ids") or [],
+        "track_ids": allowed_tids or (parent_possession.get("track_ids") or []),
     }
     tps_geom, nwr_geom = resolve_possession_geometries(cur, sub_payload)
-    for geom in (tps_geom, nwr_geom):
+
+    # Use clipped parent TPS ways (clean, already-routed tracks) instead of raw mileage micro-edges
+    if not has_assets:
+        parent_tps_clipped = _clip_parent_tps_ways_by_mileage(
+            cur,
+            parent_possession,
+            ws_elr,
+            ws_payload.get("start_meters"),
+            ws_payload.get("end_meters"),
+            sel_set,
+        )
+        if parent_tps_clipped:
+            tps_geom["ways"] = parent_tps_clipped
+            tps_geom["bbox"] = _compute_bbox(tps_geom["ways"], tps_geom.get("markers") or [])
+        elif tps_geom.get("ways"):
+            tps_geom["ways"] = _filter_tps_ways_to_parent_lines(tps_geom["ways"], parent_possession, sel_set)
+            tps_geom["bbox"] = _compute_bbox(tps_geom["ways"], tps_geom.get("markers") or [])
+
+    for geom, pad_p in ((tps_geom, 10.0), (nwr_geom, 10.0)):
         for m in geom.get("markers", []):
             m["label"] = m["label"].replace("PLB Start:", "WMB Start:").replace("PLB End:", "WMB End:")
+        corridor = _compute_track_following_corridor(geom.get("ways") or [], pad_perp=pad_p)
+        if corridor:
+            geom["box_polygon"] = corridor["polygon"]
+            geom["box_center"] = corridor["center"]
+            geom["wmb_bars"] = corridor["wmb_bars"]
     return tps_geom, nwr_geom
 
 
@@ -861,6 +1483,31 @@ def format_possession_won_text(
             sentence = f"Between {from_str} and {to_str}."
             wrapped = textwrap.fill(sentence, width=line_width)
             blocks.append(f"{heading}:\n{wrapped}")
+
+    worksites = possession.get("worksites") or []
+    if worksites:
+        ws_lines: list[str] = ["WORKSITES:"]
+        for ws in worksites:
+            w_title = (ws.get("title") or "Worksite").strip()
+            w_elr = (ws.get("elr") or possession.get("elr") or "").strip().upper()
+            sm, em = ws.get("start_meters"), ws.get("end_meters")
+            if sm is not None and em is not None:
+                s_mc = meters_to_miles_chains(int(sm)) or f"{int(sm)}m"
+                e_mc = meters_to_miles_chains(int(em)) or f"{int(em)}m"
+                loc = f"{w_elr} {s_mc} to {e_mc}".strip()
+            else:
+                loc = f"{ws.get('wmb_start_label') or 'WMB Start'} to {ws.get('wmb_end_label') or 'WMB End'}"
+            if ws.get("all_lines", True) or not ws.get("selected_lines"):
+                lines_str = "All Lines"
+            else:
+                lines_str = ", ".join(str(x) for x in ws["selected_lines"])
+            parts = [f"- {w_title} ({lines_str}): {loc}"]
+            if (ws.get("es_name") or "").strip():
+                parts.append(f"ES: {ws['es_name'].strip()}")
+            if (ws.get("nature_of_work") or "").strip():
+                parts.append(f"Nature of Work: {ws['nature_of_work'].strip()}")
+            ws_lines.append(textwrap.fill(" | ".join(parts), width=line_width))
+        blocks.append("\n".join(ws_lines))
 
     if include_header and (possession.get("notes") or "").strip():
         notes_wrapped = textwrap.fill(f"Notes: {possession['notes'].strip()}", width=line_width)

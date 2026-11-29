@@ -86,6 +86,16 @@ window.togglePossessionVisibility = function (possessionId, isVisible) {
   requestRender();
 };
 
+window.toggleWorksiteVisibility = function (worksiteId, isVisible) {
+  if (!STATE.hiddenWorksiteIds) STATE.hiddenWorksiteIds = new Set();
+  if (isVisible) {
+    STATE.hiddenWorksiteIds.delete(worksiteId);
+  } else {
+    STATE.hiddenWorksiteIds.add(worksiteId);
+  }
+  requestRender();
+};
+
 window.showAllPossessions = function () {
   if (!STATE.visiblePossessionIds) STATE.visiblePossessionIds = new Set();
   for (const p of STATE.possessions || []) {
@@ -285,6 +295,7 @@ function renderPossessionLinesEditor() {
       </div>`;
   }).join("");
   syncPickedDraftSegmentsToState();
+  if (typeof renderStagedLimitsTray === "function") renderStagedLimitsTray();
 }
 
 window.addPossessionLine = function () {
@@ -350,6 +361,8 @@ window.startPossessionMapPick = function (target) {
     const ln = POSS_FORM_LINES[target.idx];
     const lbl = (ln?.line_name || "").trim() || `Line ${target.idx + 1}`;
     msg = `${lbl}: Hover a track on TPS schematic to preview, click to add/remove (Esc or Done to finish).`;
+  } else if (target && typeof target === "object" && target.kind === "batch_stage") {
+    msg = "Batch Select: Click Signals, Points, or Buffers on the TPS map to stage them (click again to remove, Esc or Done to finish).";
   } else if (target === "ws_start") {
     msg = "Click a Signal, Points, or Node for Worksite Start (WMB)...";
   } else if (target === "ws_end") {
@@ -364,6 +377,10 @@ function cancelPossessionMapPick() {
     STATE.possessionPickTarget &&
     typeof STATE.possessionPickTarget === "object" &&
     STATE.possessionPickTarget.kind === "line_track";
+  const wasBatchStage =
+    STATE.possessionPickTarget &&
+    typeof STATE.possessionPickTarget === "object" &&
+    STATE.possessionPickTarget.kind === "batch_stage";
   STATE.possessionPickTarget = null;
   STATE.hoverTrackSegment = null;
   if (typeof resetTrackPickHoverState === "function") resetTrackPickHoverState();
@@ -371,6 +388,8 @@ function cancelPossessionMapPick() {
   if (wasTrackPick) {
     renderPossessionLinesEditor();
     requestRender();
+  } else if (wasBatchStage && typeof renderStagedLimitsTray === "function") {
+    renderStagedLimitsTray();
   }
 }
 
@@ -516,6 +535,8 @@ function hydrateLineForEditor(ln) {
 window.openEditPossessionForm = function (possessionId) {
   const poss = (STATE.possessions || []).find((p) => p.id === possessionId);
   if (!poss) return;
+  cancelPossessionMapPick();
+  if (typeof clearStagedPossessionLimits === "function") clearStagedPossessionLimits();
   document.getElementById("poss-ws-form")?.classList.add("hidden");
   document.getElementById("poss-form")?.classList.remove("hidden");
   document.getElementById("poss-form-title").textContent = `Edit Possession #${poss.id}`;
@@ -549,19 +570,6 @@ window.openEditPossessionForm = function (possessionId) {
     ];
   }
   renderPossessionLinesEditor();
-};
-
-window.openAddWorksiteForm = function (possessionId) {
-  document.getElementById("poss-form")?.classList.add("hidden");
-  const wsForm = document.getElementById("poss-ws-form");
-  if (!wsForm) return;
-  wsForm.reset();
-  document.getElementById("poss-ws-parent-id").value = possessionId;
-  document.getElementById("poss-ws-start-type").value = "";
-  document.getElementById("poss-ws-start-id").value = "";
-  document.getElementById("poss-ws-end-type").value = "";
-  document.getElementById("poss-ws-end-id").value = "";
-  wsForm.classList.remove("hidden");
 };
 
 window.deletePossession = async function (possessionId) {
@@ -632,13 +640,35 @@ function renderPossessionsList() {
       const wsHtml = (p.worksites || []).length
         ? `<div class="poss-ws-list">
             ${p.worksites
-              .map(
-                (ws) => `
-              <div class="poss-ws-chip">
-                <span>🔧 ${escapeHtml(ws.title)}${ws.es_name ? ` (ES: ${escapeHtml(ws.es_name)})` : ""}</span>
-                <button type="button" class="btn btn-xs btn-secondary" onclick="event.stopPropagation(); deleteWorksite(${p.id}, ${ws.id})" title="Remove worksite">&times;</button>
-              </div>`
-              )
+              .map((ws) => {
+                const wsCol = ws.color || "#06b6d4";
+                const mcSpan =
+                  ws.start_meters !== null &&
+                  ws.start_meters !== undefined &&
+                  ws.end_meters !== null &&
+                  ws.end_meters !== undefined &&
+                  typeof formatMilesChainsLabel === "function"
+                    ? `${ws.elr ? `${ws.elr} ` : ""}${formatMilesChainsLabel(ws.start_meters)}–${formatMilesChainsLabel(ws.end_meters)}`
+                    : "";
+                const linesLbl =
+                  ws.all_lines === false && Array.isArray(ws.selected_lines) && ws.selected_lines.length
+                    ? ws.selected_lines.join(", ")
+                    : "All Lines";
+                const wsVisible = !(STATE.hiddenWorksiteIds && STATE.hiddenWorksiteIds.has(ws.id));
+                return `
+              <div class="poss-ws-chip" style="border-left:3px solid ${escapeHtml(wsCol)}">
+                <input type="checkbox" class="poss-vis-chk" ${wsVisible ? "checked" : ""} onclick="event.stopPropagation()" onchange="toggleWorksiteVisibility(${ws.id}, this.checked)" title="Show / hide this worksite on map views" />
+                <div class="poss-ws-chip-body">
+                  <span>🔧 <strong>${escapeHtml(ws.title)}</strong>${ws.es_name ? ` (ES: ${escapeHtml(ws.es_name)})` : ""}</span>
+                  ${mcSpan ? `<small>${escapeHtml(mcSpan)} • ${escapeHtml(linesLbl)}</small>` : ""}
+                  ${ws.nature_of_work ? `<small class="poss-ws-nature-lbl">${escapeHtml(ws.nature_of_work)}</small>` : ""}
+                </div>
+                <div class="poss-ws-chip-btns">
+                  <button type="button" class="btn btn-xs btn-secondary" onclick="event.stopPropagation(); openEditWorksiteForm(${p.id}, ${ws.id})" title="Edit / style worksite">✎</button>
+                  <button type="button" class="btn btn-xs btn-secondary" onclick="event.stopPropagation(); deleteWorksite(${p.id}, ${ws.id})" title="Remove worksite">&times;</button>
+                </div>
+              </div>`;
+              })
               .join("")}
           </div>`
         : "";
@@ -711,14 +741,20 @@ function renderPossessionsList() {
             ${p.lines_blocked && !hasMultiLines ? `<span class="poss-pill">Lines: ${escapeHtml(p.lines_blocked)}</span>` : ""}
             <span class="poss-pill ${oleCls}">OLE: ${escapeHtml(p.ole_isolation || "N/A")}</span>
             <span class="poss-pill">${(p.worksites || []).length} Worksite(s)</span>
+            ${p.limits_confirmed ? `<span class="poss-pill poss-pill-confirmed">✓ Limits Confirmed</span>` : `<span class="poss-pill poss-pill-draft">Draft Limits</span>`}
           </div>
           ${wsHtml}
           ${stylePanelHtml}
           <div class="poss-card-actions">
+            ${
+              p.limits_confirmed
+                ? `<button type="button" class="btn btn-xs btn-secondary" onclick="event.stopPropagation(); togglePossessionLimitsConfirmed(${p.id}, false)" title="Unlock blocking points to re-edit">🔓 Unlock</button>`
+                : `<button type="button" class="btn btn-xs btn-confirm-limits" onclick="event.stopPropagation(); togglePossessionLimitsConfirmed(${p.id}, true)" title="Confirm blocking points are finished to enable adding worksites">✓ Confirm Limits</button>`
+            }
             <button type="button" class="btn btn-xs btn-secondary" onclick="event.stopPropagation(); openPossessionWonModal(${p.id})" title="View &amp; export Weekly Operating Notice">📄 WON</button>
             <button type="button" class="btn btn-xs ${isStyleOpen ? "btn-primary" : "btn-secondary"}" onclick="event.stopPropagation(); togglePossessionStylePanel(${p.id})">🎨 Style</button>
-            <button type="button" class="btn btn-xs btn-secondary" onclick="event.stopPropagation(); openEditPossessionForm(${p.id})">Edit</button>
-            <button type="button" class="btn btn-xs btn-accent" onclick="event.stopPropagation(); openAddWorksiteForm(${p.id})">+ Worksite (ES)</button>
+            <button type="button" class="btn btn-xs btn-secondary" ${p.limits_confirmed ? 'disabled title="Unlock limits to edit possession"' : ""} onclick="event.stopPropagation(); openEditPossessionForm(${p.id})">Edit</button>
+            <button type="button" class="btn btn-xs btn-accent" ${p.limits_confirmed ? "" : 'disabled title="Confirm possession blocking points first"'} onclick="event.stopPropagation(); openAddWorksiteForm(${p.id})">+ Worksite (ES)</button>
             <button type="button" class="btn btn-xs btn-secondary" onclick="event.stopPropagation(); deletePossession(${p.id})">Delete</button>
           </div>
         </div>
@@ -738,10 +774,16 @@ function renderPossessionsList() {
     drawer.classList.toggle("hidden");
     if (!drawer.classList.contains("hidden")) {
       loadPossessions();
+    } else {
+      cancelPossessionMapPick();
+      if (typeof clearStagedPossessionLimits === "function") clearStagedPossessionLimits();
+      form?.classList.add("hidden");
     }
   });
   document.getElementById("btn-close-possessions")?.addEventListener("click", () => {
     cancelPossessionMapPick();
+    if (typeof clearStagedPossessionLimits === "function") clearStagedPossessionLimits();
+    form?.classList.add("hidden");
     drawer.classList.add("hidden");
   });
   document.getElementById("btn-cancel-poss-pick")?.addEventListener("click", cancelPossessionMapPick);
@@ -750,6 +792,8 @@ function renderPossessionsList() {
   document.getElementById("btn-poss-hide-all")?.addEventListener("click", hideAllPossessions);
 
   document.getElementById("btn-new-possession")?.addEventListener("click", () => {
+    cancelPossessionMapPick();
+    if (typeof clearStagedPossessionLimits === "function") clearStagedPossessionLimits();
     wsForm?.classList.add("hidden");
     form?.reset();
     document.getElementById("poss-edit-id").value = "";
@@ -761,6 +805,7 @@ function renderPossessionsList() {
 
   document.getElementById("btn-cancel-poss-form")?.addEventListener("click", () => {
     cancelPossessionMapPick();
+    if (typeof clearStagedPossessionLimits === "function") clearStagedPossessionLimits();
     form?.classList.add("hidden");
   });
   document.getElementById("btn-cancel-ws-form")?.addEventListener("click", () => {
@@ -941,6 +986,7 @@ function renderPossessionsList() {
       if (res.ok) {
         const saved = await res.json();
         cancelPossessionMapPick();
+        if (typeof clearStagedPossessionLimits === "function") clearStagedPossessionLimits();
         STATE.pickedDraftSegments = [];
         form.classList.add("hidden");
         await loadPossessions();
@@ -956,40 +1002,6 @@ function renderPossessionsList() {
     }
   });
 
-  wsForm?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const pid = document.getElementById("poss-ws-parent-id").value;
-    if (!pid) return;
-    const parseOptInt = (id) => {
-      const v = document.getElementById(id)?.value;
-      return v !== undefined && v !== "" ? Number(v) : null;
-    };
-    const payload = {
-      title: document.getElementById("poss-ws-title").value.trim(),
-      es_name: document.getElementById("poss-ws-es").value.trim() || null,
-      wmb_start_label: document.getElementById("poss-ws-start-label").value.trim() || null,
-      wmb_end_label: document.getElementById("poss-ws-end-label").value.trim() || null,
-      start_asset_type: document.getElementById("poss-ws-start-type").value || null,
-      start_asset_id: parseOptInt("poss-ws-start-id"),
-      end_asset_type: document.getElementById("poss-ws-end-type").value || null,
-      end_asset_id: parseOptInt("poss-ws-end-id"),
-      start_meters: parseOptInt("poss-ws-start-m"),
-      end_meters: parseOptInt("poss-ws-end-m"),
-    };
-    try {
-      const res = await fetch(`/api/possessions/${pid}/worksites`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (res.ok) {
-        wsForm.classList.add("hidden");
-        await loadPossessions();
-      }
-    } catch (err) {
-      console.error("Failed to add worksite:", err);
-    }
-  });
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && STATE.possessionPickTarget) {
       cancelPossessionMapPick();

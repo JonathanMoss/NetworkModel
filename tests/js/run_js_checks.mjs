@@ -347,4 +347,74 @@ assert.deepEqual([...mergedGrp.line_indices], [0, 1]);
 assert.deepEqual([...mergedGrp.from_limit_keys], ["0:from:0"]);
 assert.deepEqual([...mergedGrp.to_limit_keys], ["0:to:0"]);
 
-console.log("✔ JS pure-helper unit tests passed (8 modules: route-speed-profile, data-loader, geo-projection, persistence, signalling-envelope, render-possessions, possessions-track-pick, possessions-won).");
+// 10. Unit test possessions-staging.js (batch pre-select normalization, toggling, assignment & counts)
+const stgCtx = vm.createContext({
+  window: {},
+  STATE: { stagedPossessionLimits: [], stagedTargetLineIdx: 0 },
+  POSS_FORM_LINES: [],
+});
+vm.runInContext(fs.readFileSync(path.join(JS_DIR, "possessions-staging.js"), "utf8"), stgCtx);
+
+const normSig = stgCtx.normalizeStagedLimitCandidate({
+  type: "signal",
+  id: 47153,
+  title: "Signal SC5591",
+  x: 100,
+  y: 200,
+});
+assert.equal(normSig.key, "signal:47153");
+assert.equal(normSig.label, "SC5591");
+assert.equal(normSig.qualifier, "at");
+
+const normBuf = stgCtx.normalizeStagedLimitCandidate({
+  type: "signal",
+  id: 47174,
+  title: "Buffer Stop UBS: STAFFRD",
+  x: 110,
+  y: 210,
+});
+assert.equal(normBuf.qualifier, "buffer");
+assert.equal(stgCtx.normalizeStagedLimitCandidate({ type: "station", id: 1, title: "Stafford" }), null);
+
+const t1 = stgCtx.toggleStagedLimitInList([], normSig);
+assert.equal(t1.added, true);
+assert.equal(t1.list.length, 1);
+const t2 = stgCtx.toggleStagedLimitInList(t1.list, normSig);
+assert.equal(t2.added, false);
+assert.equal(t2.list.length, 0);
+
+const testLines = [{ line_name: "Up Fast", from_limits: [{ asset_type: "", asset_id: "", label: "" }], to_limits: [] }];
+assert.equal(stgCtx.countStagedAssetAssignments(testLines, normSig), 0);
+stgCtx.assignStagedLimitToLine(testLines, 0, "from", normSig);
+assert.equal(testLines[0].from_limits.length, 1);
+assert.equal(testLines[0].from_limits[0].label, "SC5591");
+assert.equal(stgCtx.countStagedAssetAssignments(testLines, normSig), 1);
+// Duplicate assignment to same side is a no-op
+stgCtx.assignStagedLimitToLine(testLines, 0, "from", normSig);
+assert.equal(testLines[0].from_limits.length, 1);
+const rolesAfterAdd = stgCtx.getStagedAssetAssignments(testLines, normSig);
+assert.equal(rolesAfterAdd.length, 1);
+assert.equal(rolesAfterAdd[0].side, "from");
+// Toggle off removes from that side and restores empty slot
+assert.equal(stgCtx.toggleStagedLimitOnLine(testLines, 0, "from", normSig), false);
+assert.equal(stgCtx.getStagedAssetAssignments(testLines, normSig).length, 0);
+
+// 11. Unit test possessions-worksite.js (Miles/Chains <-> Metres & adjacent line validation)
+const wsCtx = vm.createContext({
+  window: {},
+  STATE: { possessions: [] },
+  document: { getElementById: () => null, querySelectorAll: () => [] },
+  console,
+});
+vm.runInContext(fs.readFileSync(path.join(JS_DIR, "possessions-worksite.js"), "utf8"), wsCtx);
+
+const m133_40 = wsCtx.milesChainsToMeters(133, 40);
+assert.equal(m133_40, 214847);
+assert.deepEqual({ ...wsCtx.metersToMilesChainsParts(m133_40) }, { miles: 133, chains: 40 });
+assert.equal(wsCtx.formatMilesChainsLabel(m133_40), "133m 40ch");
+assert.equal(wsCtx.milesChainsToMeters(10, 80), null); // chains must be 0..79
+assert.equal(wsCtx.areSpatialRanksAdjacent([1, 2, 3]), true);
+assert.equal(wsCtx.areSpatialRanksAdjacent([0, 2]), false);
+assert.equal(wsCtx.areSpatialRanksAdjacent([2]), true);
+
+console.log("✔ JS pure-helper unit tests passed (10 modules: route-speed-profile, data-loader, geo-projection, persistence, signalling-envelope, render-possessions, possessions-track-pick, possessions-won, possessions-staging, possessions-worksite).");

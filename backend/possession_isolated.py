@@ -35,7 +35,7 @@ def _dist2_point_to_segment(
     return (px - proj_x) ** 2 + (py - proj_y) ** 2
 
 
-def _friendly_track_label(st_rows: list[dict[str, Any]], fallback: str) -> str:
+def friendly_track_label(st_rows: list[dict[str, Any]], fallback: str) -> str:
     """Derive a clean human-readable line designation from TPS ``station_tracks`` rows."""
     for r in st_rows:
         name = (r.get("name") or "").strip().upper()
@@ -63,6 +63,9 @@ def _friendly_track_label(st_rows: list[dict[str, Any]], fallback: str) -> str:
         if "DEP" in name or "ARR" in name:
             return "Depot / Arrival Siding"
     return fallback
+
+
+_friendly_track_label = friendly_track_label
 
 
 def _canonical_through_track_key(st_row: dict[str, Any]) -> Optional[str]:

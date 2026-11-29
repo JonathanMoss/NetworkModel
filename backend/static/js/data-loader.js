@@ -73,6 +73,22 @@ async function handleCanvasClick(wx, wy, sx, sy, targetView = null, options = {}
     return;
   }
 
+  // Intercept canvas clicks for Batch Pre-Select Limits mode or Shift+Click while editing a possession
+  const possFormEl = document.getElementById("poss-form");
+  const isPossFormOpen = Boolean(possFormEl && !possFormEl.classList.contains("hidden"));
+  const isBatchStageMode =
+    view === "tps" &&
+    isPossFormOpen &&
+    ((STATE.possessionPickTarget &&
+      typeof STATE.possessionPickTarget === "object" &&
+      STATE.possessionPickTarget.kind === "batch_stage") ||
+      Boolean(options.shiftKey));
+  if (isBatchStageMode && typeof handleBatchStageClick === "function") {
+    renderPickCandidates([], null);
+    handleBatchStageClick(cands);
+    return;
+  }
+
   // Intercept canvas clicks when the user is picking a possession/worksite limit on the map
   if (STATE.possessionPickTarget && typeof handlePossessionMapPick === "function") {
     renderPickCandidates([], null);

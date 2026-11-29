@@ -543,7 +543,7 @@ window.addEventListener("mouseup", (e) => {
       // Single click in Dual View shows minimal marker-only highlight for signals/points;
       // double click (e.detail >= 2) expands to full TPS routes/overlaps + Geo track section.
       const expandFull = e.detail >= 2;
-      handleCanvasClick(wx, wy, sx, sy, "tps", { expandFull });
+      handleCanvasClick(wx, wy, sx, sy, "tps", { expandFull, shiftKey: e.shiftKey });
     }
   }
 });

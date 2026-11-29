@@ -469,3 +469,115 @@ def test_format_possession_won_text_exact_uk_format():
     multi_stafford["render_style"] = {"won_config": override_cfg}
     override_won = poss.format_possession_won_text(multi_stafford, include_header=False)
     assert "ALL LINES:\nBetween No. 780B points and Signal LS3569 and Signal CH102 and Signal\nSC5607." in override_won
+
+    # Worksites section appended in WON export
+    multi_stafford["worksites"] = [
+        {
+            "title": "WS-1 Tamping",
+            "es_name": "B. Jones",
+            "elr": "LEC3",
+            "start_meters": 214000,
+            "end_meters": 215000,
+            "all_lines": False,
+            "selected_lines": ["Up Fast", "Platform 1"],
+            "nature_of_work": "Plain Line Tamping",
+        }
+    ]
+    ws_won = poss.format_possession_won_text(multi_stafford, include_header=False)
+    assert "WORKSITES:" in ws_won
+    assert "WS-1 Tamping (Up Fast, Platform 1):" in ws_won
+    assert "Nature of Work: Plain Line Tamping" in " ".join(ws_won.split())
+
+
+def test_worksite_adjacency_elr_ranges_and_oriented_box():
+    """Validates adjacent line checks, ELR mileage range extraction, and oriented worksite box."""
+    sample = {
+        "lines": [
+            {"line_name": "Up Fast"},
+            {"line_name": "Down Fast"},
+            {"line_name": "Up Slow"},
+            {"line_name": "Down Slow"},
+        ],
+        "tps_geometry": {
+            "ways": [
+                {"line_name": "Up Fast", "coords": [[0.0, 0.0], [100.0, 0.0]]},
+                {"line_name": "Down Fast", "coords": [[0.0, 12.0], [100.0, 12.0]]},
+                {"line_name": "Up Slow", "coords": [[0.0, 24.0], [100.0, 24.0]]},
+                {"line_name": "Down Slow", "coords": [[0.0, 36.0], [100.0, 36.0]]},
+            ]
+        },
+        "nwr_geometry": {
+            "ways": [
+                {"fid": 10, "elr": "LEC3", "track_id": "1100", "line_name": "Up Fast", "coords": [[100.0, 0.0], [500.0, 0.0]]}
+            ]
+        },
+    }
+    ordered = poss.get_possession_ordered_lines(sample)
+    assert [x["line_name"] for x in ordered] == ["Up Fast", "Down Fast", "Up Slow", "Down Slow"]
+    assert poss.validate_adjacent_worksite_lines(sample, ["Down Fast", "Up Slow"])[0] is True
+    ok_non_adj, msg = poss.validate_adjacent_worksite_lines(sample, ["Up Fast", "Up Slow"])
+    assert ok_non_adj is False
+    assert "adjacent" in msg.lower()
+    assert poss.validate_adjacent_worksite_lines(sample, [])[0] is False
+
+    cur = FakeCursor(
+        responses=[
+            [{"fid": 10, "elr": "LEC3", "start_meters": 214000, "end_meters": 215000, "coords": [[0.0, 0.0], [1000.0, 0.0]]}]
+        ]
+    )
+    ranges = poss.compute_possession_elr_ranges(cur, sample)
+    assert len(ranges) == 1
+    assert ranges[0]["elr"] == "LEC3"
+    assert ranges[0]["min_meters"] == 214100
+    assert ranges[0]["max_meters"] == 214500
+
+    corridor = poss._compute_track_following_corridor(  # pylint: disable=protected-access
+        [
+            {"coords": [[0.0, 0.0], [50.0, 10.0], [100.0, 0.0]]},
+            {"coords": [[0.0, 12.0], [50.0, 22.0], [100.0, 12.0]]},
+        ],
+        pad_perp=10.0,
+    )
+    assert corridor is not None
+    assert len(corridor["polygon"]) >= 20
+    assert len(corridor["wmb_bars"]) == 2
+    assert len(corridor["center"]) == 2
+
+    # Per-line worksite bounds validation catches partial-line stray (e.g. Up Fast starts later than Down Fast)
+    sample_bounds = {
+        "lines": [{"line_name": "Up Fast"}, {"line_name": "Down Fast"}],
+        "nwr_geometry": {
+            "ways": [
+                {"fid": 10, "elr": "LEC2", "line_name": "Up Fast", "coords": [[0.0, 0.0], [1000.0, 0.0]]},
+                {"fid": 11, "elr": "LEC2", "line_name": "Down Fast", "coords": [[0.0, 10.0], [1000.0, 10.0]]},
+            ]
+        },
+    }
+    cur_b = FakeCursor(
+        responses=[
+            [
+                {"fid": 10, "elr": "LEC2", "start_meters": 210000, "end_meters": 214000, "coords": [[0.0, 0.0], [1000.0, 0.0]]},
+                {"fid": 11, "elr": "LEC2", "start_meters": 208200, "end_meters": 214000, "coords": [[0.0, 10.0], [1000.0, 10.0]]},
+            ]
+        ]
+    )
+    ok_all, errs_all = poss.validate_worksite_within_possession_limits(
+        cur_b, sample_bounds, "LEC2", 208500, 213500, all_lines=True
+    )
+    assert ok_all is False
+    assert any("Up Fast" in e for e in errs_all)
+
+    cur_b2 = FakeCursor(
+        responses=[
+            [
+                {"fid": 10, "elr": "LEC2", "start_meters": 210000, "end_meters": 214000, "coords": [[0.0, 0.0], [1000.0, 0.0]]},
+                {"fid": 11, "elr": "LEC2", "start_meters": 208200, "end_meters": 214000, "coords": [[0.0, 10.0], [1000.0, 10.0]]},
+            ]
+        ]
+    )
+    ok_df, errs_df = poss.validate_worksite_within_possession_limits(
+        cur_b2, sample_bounds, "LEC2", 208500, 213500, all_lines=False, selected_lines=["Down Fast"]
+    )
+    assert ok_df is True
+    assert not errs_df
+

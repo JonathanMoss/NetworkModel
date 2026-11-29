@@ -14,6 +14,7 @@ This document describes the architecture, routing algorithms, isolated-track ana
 | **Isolated & Segment Graph Analysis** | `backend/possession_isolated.py` | Post-save isolated-track graph-cut detection (flood-fill, per-track splitting, outward BFS limit expansion) and cursor-based TPS segment resolution (`find_tps_segment_at_point`). |
 | **Canvas Renderer** | `backend/static/js/render-possessions.js` | Draws ticked possessions, per-possession styles (dashed/solid/dotted/double, thickness, halo, PLB labels), inner worksites, isolated hover previews, and `+ Pick Track` overlays on TPS & NWR canvases. |
 | **Possessions Drawer UI** | `backend/static/js/possessions-ui.js` | Drawer list, visibility checkboxes, style customizer, multi-line create/edit form, worksite form, and post-save isolated-track prompt. |
+| **Batch Pre-Select Staging** | `backend/static/js/possessions-staging.js` | Multi-select signals/points/buffers (`🎯 Pre-Select` / `Shift+Click`) into a Staged Limits tray with one-click `→ From` / `→ To` line assignment. |
 | **Interactive Track Picker** | `backend/static/js/possessions-track-pick.js` | TPS Schematic hover-highlight and click-to-toggle `+ Pick Track` workflow (`GET /api/possessions/tps-segment`). |
 | **WON Modal & Merge Builder** | `backend/static/js/possessions-won.js` | WON Export modal with Separate / Merge All / Custom Groups layout modes, line ordering, custom heading overrides, blocking-point tick boxes, and layout persistence. |
 

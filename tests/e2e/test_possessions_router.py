@@ -167,15 +167,77 @@ def test_possessions_crud_and_worksites_e2e(client, monkeypatch):
     monkeypatch.setattr(poss_router, "get_conn", lambda: FakeConnection(FakeCursor(responses=[[]])))
     assert client.get("/api/possessions/999/won").status_code == 404
 
-    # POST & DELETE worksites (200 + 404)
+    # POST & DELETE worksites (400 unconfirmed, 200 confirmed, 400 non-adjacent, PATCH update, 404)
+    unconfirmed_poss = {**sample_poss, "limits_confirmed": False}
+    confirmed_poss = {
+        **sample_poss,
+        "limits_confirmed": True,
+        "lines": [{"line_name": "Up Fast"}, {"line_name": "Down Fast"}, {"line_name": "Up Slow"}],
+    }
     monkeypatch.setattr(
         poss_router,
         "get_conn",
-        lambda: FakeConnection(FakeCursor(responses=[[sample_poss], [sample_ws]])),
+        lambda: FakeConnection(FakeCursor(responses=[[unconfirmed_poss]])),
     )
-    r_ws = client.post("/api/possessions/1/worksites", json={"title": "WS-1 Tamping", "es_name": "B. Jones"})
+    assert client.post("/api/possessions/1/worksites", json={"title": "WS-1"}).status_code == 400
+
+    monkeypatch.setattr(
+        poss_router,
+        "get_conn",
+        lambda: FakeConnection(FakeCursor(responses=[[confirmed_poss]])),
+    )
+    r_bad_adj = client.post(
+        "/api/possessions/1/worksites",
+        json={"title": "WS-Bad", "all_lines": False, "selected_lines": ["Up Fast", "Up Slow"]},
+    )
+    assert r_bad_adj.status_code == 400
+
+    monkeypatch.setattr(
+        poss_router,
+        "get_conn",
+        lambda: FakeConnection(FakeCursor(responses=[[confirmed_poss]])),
+    )
+    r_conf = client.patch("/api/possessions/1/confirm-limits", json={"confirmed": True})
+    assert r_conf.status_code == 200
+
+    monkeypatch.setattr(
+        poss_router,
+        "get_conn",
+        lambda: FakeConnection(FakeCursor(responses=[[confirmed_poss], []])),
+    )
+    r_ranges = client.get("/api/possessions/1/elr-ranges")
+    assert r_ranges.status_code == 200
+    assert len(r_ranges.json()["ordered_lines"]) == 3
+
+    monkeypatch.setattr(
+        poss_router,
+        "get_conn",
+        lambda: FakeConnection(FakeCursor(responses=[[confirmed_poss], [sample_ws]])),
+    )
+    r_ws = client.post(
+        "/api/possessions/1/worksites",
+        json={
+            "title": "WS-1 Tamping",
+            "es_name": "B. Jones",
+            "elr": "MLN1",
+            "nature_of_work": "Plain Line Tamping",
+            "color": "#06b6d4",
+            "all_lines": True,
+        },
+    )
     assert r_ws.status_code == 200
     assert r_ws.json()["id"] == 10
+
+    monkeypatch.setattr(
+        poss_router,
+        "get_conn",
+        lambda: FakeConnection(FakeCursor(responses=[[confirmed_poss], [sample_ws]])),
+    )
+    r_ws_patch = client.patch(
+        "/api/possessions/1/worksites/10",
+        json={"title": "WS-1 Updated", "color": "#a855f7", "all_lines": True},
+    )
+    assert r_ws_patch.status_code == 200
 
     monkeypatch.setattr(poss_router, "get_conn", lambda: FakeConnection(FakeCursor(responses=[[]])))
     assert client.post("/api/possessions/999/worksites", json={"title": "WS"}).status_code == 404
@@ -249,6 +311,36 @@ def test_possessions_crud_and_worksites_e2e(client, monkeypatch):
     body = r_won_post.json()
     assert body["saved"] is True
     assert "ALL LINES:" in body["text"]
+
+    # GET /api/possessions/asset-line (station track match & NWR track_id fallback)
+    monkeypatch.setattr(poss_router, "get_asset_geo_point", lambda *_a: {"track_id": "1100", "elr": "LEC3"})
+    monkeypatch.setattr(
+        poss_router,
+        "get_conn",
+        lambda: FakeConnection(
+            FakeCursor(
+                responses=[
+                    [{"point_node_id": 10, "end_node_id": 10, "start_node_id": 9, "x": 120.0, "y": 40.0}],
+                    [{"name": "U-3", "longname": "3"}],
+                ]
+            )
+        ),
+    )
+    r_al = client.get("/api/possessions/asset-line?asset_type=signal&asset_id=47153")
+    assert r_al.status_code == 200
+    assert r_al.json()["line_name"] == "Platform 3"
+
+    monkeypatch.setattr(
+        poss_router,
+        "get_conn",
+        lambda: FakeConnection(
+            FakeCursor(responses=[[{"node_id": 55, "netx": 10.0, "nety": 20.0}], []])
+        ),
+    )
+    r_al2 = client.get("/api/possessions/asset-line?asset_type=node&asset_id=55")
+    assert r_al2.status_code == 200
+    assert r_al2.json()["line_name"] == "Up Main Fast"
+
 
 
 
